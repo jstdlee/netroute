@@ -18,7 +18,7 @@
 
 ## 测试与构建
 
-- `nsh check` / `nsh build` / `nsh test`（12 条无头 UI 测试）
+- `nsh check` / `nsh build` / `nsh test`（19 条无头 UI 测试）
 - Windows CI：PowerShell 核心 `selftest`（CIDR/掩码/冲突检测）+ 只读 `smoke`（真实 `Get-NetAdapter` / `Get-NetRoute` / loopback ping）
 - Linux CI：NSH 类型检查、构建、UI 测试 + PowerShell 语法解析
 - 发布由 GitHub Actions 在 `v*` tag 上构建：`nsh package --target windows` + `nsh update-manifest` 生成 `latest.json`

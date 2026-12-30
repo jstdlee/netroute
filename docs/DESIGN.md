@@ -87,7 +87,7 @@
 - `nsh test`：6/6 通过（仪表盘、路由新增、非法 CIDR 校验、规则新增+应用+主机路由、诊断查询、外观切换）。
 - Web 预览（1160×760）：无 console error；`scrollWidth == clientWidth == 1160`、`scrollHeight == clientHeight == 760`；浅色 body `rgb(255,255,255)` / 深色 `rgb(0,0,0)` 主题切换生效；各页面截图已保存到 `docs/screenshots/`。
 - `scripts/netroute.ps1`：PowerShell 7.7.1 Parser 解析 `SYNTAX OK`。
-- 第三轮验证（2026-12-30，P0 + 轻量 P1 之后）：`nsh check` / `nsh build` 无警告；`nsh test` **12/12 通过**；Web 预览 1160×760 无 console error、无横向溢出；视觉复审修复：规则工具栏按钮被长文案挤出 → 改为上下两行布局、优先级徽标与上移/下移按钮加强、TTL 未解析文案、诊断目标输入框 placeholder 截断、卡片阴影/边框加强。截图更新至 `docs/screenshots/`（含 `10-dns-dialog.png`、`11-diagnose-nettest.png`）。
+- 第三轮验证（2026-12-30，P0 + 轻量 P1 之后）：`nsh check` / `nsh build` 无警告；`nsh test` **19/19 通过**（CI 补齐后）；Web 预览 1160×760 无 console error、无横向溢出；视觉复审修复：规则工具栏按钮被长文案挤出 → 改为上下两行布局、优先级徽标与上移/下移按钮加强、TTL 未解析文案、诊断目标输入框 placeholder 截断、卡片阴影/边框加强。截图更新至 `docs/screenshots/`（含 `10-dns-dialog.png`、`11-diagnose-nettest.png`）。
 - 视觉复审（2026-12-30）：通过 `magpie-vision` 看图工具 + 视觉模型 subagent（`fireworks-nexus/qwen3p8-max`）审查截图，发现并修复：① 路由弹窗贴在左上角 → `Dialog` 加 `margin: auto` 后居中（实测 x=340, y=45，480×671）；② 开关轨道对比度低 → 改用 `bg-muted-foreground/35` + 边框；③ 规则卡片底部「下一跳 / metric / 说明」列宽漂移 → 固定列宽（`w-48` / `w-16` / `flex-1`）；④ 深色模式次要文字与边框偏暗 → `muted-foreground #AEAEB2`、`border #48484A`、`input #5A5A5E`。
 - 第二轮视觉复审（2026-12-30，新增 metric 弹窗 / 路由锁定 / 诊断锁定卡片后）：① 网卡页地址/网关/DNS 数值因 `Text flex-1` 被压成 0 宽而不可见 → 改为外层 `View flex-1 items-end` + `Text`；② 路由行操作图标视觉重量不统一 → 锁定改 ghost/secondary、删除改 ghost + hover 红底；③ 诊断页「守护未运行」与绿色「锁定正常」冲突 → 非演示模式且守护未运行时显示橙色「守护未运行」徽标与说明；④ metric 弹窗开关轨道加深。复审确认数值完整、弹窗居中、锁定卡片清晰、无截断/重叠/溢出。
 

@@ -176,3 +176,103 @@ test("diagnose shows default route competition, nettest, export and audit", asyn
   await app.waitUntil(() => app.texts().some((t) => t.includes("netroute-routes.csv")));
   await app.waitFor("最近操作");
 });
+
+test("adding a default route requires confirmation", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+  app.onDialog((dialog) => (dialog.buttons.includes("仍然新增") ? "仍然新增" : null));
+  await app.press("label:新增路由");
+  await app.type("id:route-destination", "0.0.0.0/0");
+  await app.type("id:route-nexthop", "10.0.0.1");
+  await app.press("id:route-save");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("已添加路由 0.0.0.0/0")));
+  expect(app.dialogs().some((d) => d.title?.includes("新增默认路由"))).toBe(true);
+});
+
+test("deleting a default route requires confirmation", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+  app.onDialog(() => "删除");
+  await app.press("label:删除路由 0.0.0.0/0");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("已删除路由 0.0.0.0/0")));
+  expect(app.dialogs().some((d) => d.title?.includes("删除默认路由"))).toBe(true);
+});
+
+test("rule apply rolls back when DNS resolution fails", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-rules");
+  await app.waitFor("绑定规则");
+  await app.press("label:新增规则");
+  await app.type("id:rule-name", "无效域名");
+  await app.type("id:rule-match", "nope.invalid");
+  await app.press("id:rule-save");
+  await app.waitFor("无效域名");
+  await app.press("id:apply-rules");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("应用失败，已整体回滚")));
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+  expect(app.texts().some((t) => t.includes("104.18.6.192/32"))).toBe(false);
+});
+
+test("route metric can be edited", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+  await app.press("label:编辑路由 10.0.0.0/24");
+  await app.waitFor("编辑路由");
+  await app.clear("id:route-metric");
+  await app.type("id:route-metric", "30");
+  await app.press("id:route-save");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("已更新路由 10.0.0.0/24")));
+  await app.press("label:编辑路由 10.0.0.0/24");
+  await app.waitFor("编辑路由");
+  expect(app.value("id:route-metric")).toBe("30");
+});
+
+test("locked route can be reconciled from diagnose", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+  await app.press("label:锁定路由 10.0.0.0/24");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("已锁定")));
+  await app.press("id:nav-diagnose");
+  await app.waitFor("路由锁定");
+  await app.press("id:reconcile-now");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("全部锁定路由正常")));
+});
+
+test("refresh domain rules resolves a newly added domain rule", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-rules");
+  await app.waitFor("绑定规则");
+  await app.press("label:新增规则");
+  await app.waitFor("新增绑定规则");
+  await app.type("id:rule-name", "ChatGPT 刷新测试");
+  await app.type("id:rule-match", "chatgpt.com");
+  await app.press("id:rule-save");
+  await app.waitFor("ChatGPT 刷新测试");
+  await app.press("label:刷新域名");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("已刷新") && t.includes("条域名规则")));
+  await app.waitUntil(() => app.texts().some((t) => t.includes("已应用 1")));
+});
+
+test("invalid DNS server is rejected", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-adapters");
+  await app.waitFor("网卡");
+  await app.press("label:设置 Wi-Fi DNS 与后缀");
+  await app.waitFor("DNS 与连接后缀");
+  await app.clear("id:dns-servers");
+  await app.type("id:dns-servers", "not-an-ip");
+  await app.press("id:dns-save");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("DNS 地址不合法")));
+});

@@ -1451,14 +1451,19 @@ function Cmd-Selftest {
   Check "cidr-prefix" { $v = ConvertTo-Cidr "10.20.0.0/16"; if ($v -ne "10.20.0.0/16") { throw "got $v" }; $v }
   Check "cidr-dotted-mask" { $v = ConvertTo-Cidr "10.20.0.0/255.255.0.0"; if ($v -ne "10.20.0.0/16") { throw "got $v" }; $v }
   Check "cidr-space-mask" { $v = ConvertTo-Cidr "10.20.0.0 255.255.0.0"; if ($v -ne "10.20.0.0/16") { throw "got $v" }; $v }
+  Check "cidr-extra-spaces" { $v = ConvertTo-Cidr " 10.20.0.0 / 16 "; if ($v -ne "10.20.0.0/16") { throw "got $v" }; $v }
   Check "cidr-host" { $v = ConvertTo-Cidr "10.20.5.9/32"; if ($v -ne "10.20.5.9/32") { throw "got $v" }; $v }
   Check "cidr-ipv6" { $v = ConvertTo-Cidr "fd00::/64"; if ($v -ne "fd00::/64") { throw "got $v" }; $v }
+  Check "ipv4-mask-0" { $v = Get-IPv4Mask 0; if ($v -ne "0.0.0.0") { throw "got $v" }; $v }
+  Check "ipv4-mask-8" { $v = Get-IPv4Mask 8; if ($v -ne "255.0.0.0") { throw "got $v" }; $v }
   Check "ipv4-mask-16" { $v = Get-IPv4Mask 16; if ($v -ne "255.255.0.0") { throw "got $v" }; $v }
   Check "ipv4-mask-24" { $v = Get-IPv4Mask 24; if ($v -ne "255.255.255.0") { throw "got $v" }; $v }
-  Check "ipv4-mask-0" { $v = Get-IPv4Mask 0; if ($v -ne "0.0.0.0") { throw "got $v" }; $v }
+  Check "ipv4-mask-32" { $v = Get-IPv4Mask 32; if ($v -ne "255.255.255.255") { throw "got $v" }; $v }
   Check "mask-to-prefix-valid" { $v = Convert-IPv4MaskToPrefix "255.255.255.128"; if ($v -ne 25) { throw "got $v" }; $v }
+  Check "mask-to-prefix-zero" { $v = Convert-IPv4MaskToPrefix "0.0.0.0"; if ($v -ne 0) { throw "got $v" }; $v }
   Check "mask-to-prefix-invalid" { $v = Convert-IPv4MaskToPrefix "255.0.255.0"; if ($v -ne -1) { throw "got $v" }; $v }
   Check "ipv4-uint" { $v = Convert-IPv4ToUInt "192.168.1.1"; if ($v -ne 3232235777) { throw "got $v" }; $v }
+  Check "ipv4-uint-max" { $v = Convert-IPv4ToUInt "255.255.255.255"; if ($v -ne 4294967295) { throw "got $v" }; $v }
   Check "conflict-cidr-overlap" {
     $s = [pscustomobject]@{ rules = @(
       [pscustomobject]@{ id = "a"; matchType = "cidr"; match = "10.20.0.0/16" },
@@ -1474,12 +1479,41 @@ function Cmd-Selftest {
     ) }
     $c = @(Get-RuleConflicts $s); if ($c.Count -ne 1) { throw "expected 1 conflict, got $($c.Count)" }; $c[0].reason
   }
-  Check "conflict-none" {
+  Check "conflict-cidr-zero-prefix" {
+    $s = [pscustomobject]@{ rules = @(
+      [pscustomobject]@{ id = "a"; matchType = "cidr"; match = "0.0.0.0/0" },
+      [pscustomobject]@{ id = "b"; matchType = "cidr"; match = "10.0.0.0/8" }
+    ) }
+    $c = @(Get-RuleConflicts $s); if ($c.Count -ne 1) { throw "expected 1 conflict, got $($c.Count)" }; $c[0].reason
+  }
+  Check "conflict-cidr-adjacent" {
     $s = [pscustomobject]@{ rules = @(
       [pscustomobject]@{ id = "a"; matchType = "cidr"; match = "10.20.0.0/16" },
       [pscustomobject]@{ id = "b"; matchType = "cidr"; match = "10.21.0.0/16" }
     ) }
     $c = @(Get-RuleConflicts $s); if ($c.Count -ne 0) { throw "expected 0 conflicts, got $($c.Count)" }; "0 conflicts"
+  }
+  Check "conflict-ipv6-same" {
+    $s = [pscustomobject]@{ rules = @(
+      [pscustomobject]@{ id = "a"; matchType = "cidr"; match = "fd00::/64" },
+      [pscustomobject]@{ id = "b"; matchType = "cidr"; match = "fd00::/64" }
+    ) }
+    $c = @(Get-RuleConflicts $s); if ($c.Count -ne 1) { throw "expected 1 conflict, got $($c.Count)" }; $c[0].reason
+  }
+  Check "conflict-mixed-types-none" {
+    $s = [pscustomobject]@{ rules = @(
+      [pscustomobject]@{ id = "a"; matchType = "cidr"; match = "10.20.0.0/16" },
+      [pscustomobject]@{ id = "b"; matchType = "domain"; match = "api.openai.com" }
+    ) }
+    $c = @(Get-RuleConflicts $s); if ($c.Count -ne 0) { throw "expected 0 conflicts, got $($c.Count)" }; "0 conflicts"
+  }
+  Check "conflict-multiple" {
+    $s = [pscustomobject]@{ rules = @(
+      [pscustomobject]@{ id = "a"; matchType = "cidr"; match = "10.20.0.0/16" },
+      [pscustomobject]@{ id = "b"; matchType = "cidr"; match = "10.20.5.0/24" },
+      [pscustomobject]@{ id = "c"; matchType = "cidr"; match = "10.20.9.0/24" }
+    ) }
+    $c = @(Get-RuleConflicts $s); if ($c.Count -ne 2) { throw "expected 2 conflicts, got $($c.Count)" }; "$($c.Count) conflicts"
   }
   $failed = @($results | Where-Object { -not $_.passed }).Count
   Emit @{ ok = $true; success = ($failed -eq 0); total = $results.Count; passed = ($results.Count - $failed); failed = $failed; tests = @($results) }

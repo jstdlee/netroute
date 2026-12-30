@@ -184,11 +184,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\netroute.ps1 -Comm
 cd netroute
 nsh check          # TypeScript 类型检查（通过）
 nsh build          # 打包 TSX bundle（无警告）
-nsh test           # 12 条无头 UI 测试（全部通过）
+nsh test           # 19 条无头 UI 测试（全部通过）
 ```
 
-- 无头测试覆盖（12 条）：仪表盘数据展示、路由列表与新增、非法网段校验、点分掩码 / 空格写法、路由锁定/解锁、接口 metric 编辑、域名规则新增 + 应用生成 `/32` 路由、诊断命中查询、外观切换、规则冲突检测与优先级调整、网卡 DNS/后缀编辑、默认路由竞争 + 连通性测试 + 导出 + 审计。
-- PowerShell 核心自测：`powershell -File scripts/netroute.ps1 -Command selftest -Json`（14 条：CIDR 三种写法、IPv6、掩码换算、IPv4 位运算、CIDR 重叠/域名冲突/无冲突），已在 PowerShell 7.7.1 实测 `14/14 passed`。
+- 无头测试覆盖（19 条）：仪表盘数据展示、路由列表与新增、非法网段校验、点分掩码 / 空格写法、路由锁定/解锁、接口 metric 编辑、域名规则新增 + 应用生成 `/32` 路由、诊断命中查询、外观切换、规则冲突检测与优先级调整、网卡 DNS/后缀编辑、默认路由竞争 + 连通性测试 + 导出 + 审计。
+- PowerShell 核心自测：`powershell -File scripts/netroute.ps1 -Command selftest -Json`（23 条：CIDR 三种写法、IPv6、掩码换算、IPv4 位运算、CIDR 重叠/域名冲突/多冲突/无冲突），已在 PowerShell 7.7.1 实测 `23/23 passed`。
 - Windows 只读冒烟：`powershell -File scripts/netroute.ps1 -Command smoke -Json`（真实 `Get-NetAdapter`、`Get-NetRoute`、默认路由、lock list、audit、loopback ping），由 Windows CI 运行。
 
 ### CI / 发布（GitHub Actions）
@@ -197,7 +197,7 @@ nsh test           # 12 条无头 UI 测试（全部通过）
 - `.github/workflows/ci.yml`：push main / PR / 手动触发。`windows-latest` 跑 NSH 安装 → `nsh check/build/test`（`NETROUTE_FORCE_DEMO=1` 走演示后端，避免动 runner 网络）→ PowerShell `selftest` → 真实 API 只读 `smoke` → `nsh package --target windows` 并上传产物；`ubuntu-latest` 跑 NSH check/build/test + PowerShell 语法解析。
 - `.github/workflows/release.yml`：推送 `v*` tag 触发。校验 tag 与 `nsh.json` version 一致 → 跑测试与 selftest/smoke → `nsh package --target windows` → `nsh update-manifest` 生成 `latest.json` → `gh release create` 上传 `NetRoute-<version>-windows-x86_64.zip`、`latest.json`（有 Inno Setup 时加 `-setup.exe`）。
 
-**测试覆盖边界**：CI 不执行真实路由增删/规则 apply/锁定重锁这类写操作（会改 runner 的网络配置，可能断网），这些需要在管理员 Windows 实机上验证；`selftest` + 只读 `smoke` + 12 条 UI 测试 + 打包验证覆盖了逻辑与只读路径。
+**测试覆盖边界**：CI 不执行真实路由增删/规则 apply/锁定重锁这类写操作（会改 runner 的网络配置，可能断网），这些需要在管理员 Windows 实机上验证；`selftest` + 只读 `smoke` + 19 条 UI 测试 + 打包验证覆盖了逻辑与只读路径。
 
 **首次发布步骤**（本地已 `git init` 并提交 `v1.0.0`，待确认后执行）：
 ```bash

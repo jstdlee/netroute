@@ -183,7 +183,7 @@ export function Diagnose() {
 
           <Card class="gap-3">
             <SectionTitle title="连通性测试" subtitle="Ping、TCP 端口、DNS 解析与 traceroute（traceroute 较慢，最长约 15 秒）" />
-            <View class="flex-row items-end gap-2">
+            <View class="flex-row flex-wrap items-end gap-2">
               <View class="flex-1">
                 <Field
                   label="目标主机 / 域名"

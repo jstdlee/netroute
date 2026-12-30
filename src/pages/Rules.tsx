@@ -139,7 +139,7 @@ export function Rules() {
         <Text class="text-xs leading-relaxed text-muted-foreground">
           共 {allRules().length} 条规则，{allRules().filter((r) => r.enabled).length} 条已启用；列表顺序即优先级（靠前优先），应用时按顺序生成路由并记录命中。
         </Text>
-        <View class="flex-row items-center justify-end gap-2">
+        <View class="flex-row flex-wrap items-center justify-end gap-2">
           <Button label="刷新域名" icon="refresh" variant="outline" disabled={!!busyLabel()} onPress={() => void refreshDomainRulesAction()} />
           <Button label="清除托管" icon="stop" variant="outline" disabled={!!busyLabel()} onPress={() => void confirmClear()} />
           <Button
