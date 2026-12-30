@@ -199,12 +199,11 @@ nsh test           # 19 条无头 UI 测试（全部通过）
 
 **测试覆盖边界**：CI 不执行真实路由增删/规则 apply/锁定重锁这类写操作（会改 runner 的网络配置，可能断网），这些需要在管理员 Windows 实机上验证；`selftest` + 只读 `smoke` + 19 条 UI 测试 + 打包验证覆盖了逻辑与只读路径。
 
-**首次发布步骤**（本地已 `git init` 并提交 `v1.0.0`，待确认后执行）：
+**已发布**：仓库 [jstdlee/netroute](https://github.com/jstdlee/netroute)（MIT），`v1.0.0` 由 GitHub Actions 自动构建并发布到 [Releases](https://github.com/jstdlee/netroute/releases/tag/v1.0.0)，资产包含 `NetRoute-1.0.0-windows-x86_64.zip`、`NetRoute-setup.exe` 与 `latest.json`。后续发版只需打 tag：
+
 ```bash
-gh repo create jstdlee/netroute --public --source . --remote origin --push
-git tag v1.0.0 && git push origin v1.0.0
-gh run watch   # 等 release workflow 完成
-gh release view v1.0.0 --json assets
+git tag v1.0.1 && git push origin v1.0.1
+gh run watch
 ```
 - Web 预览（`nsh run . --target web --port 8790`）已用 Playwright 检查：无 console error、无横向溢出（1160×760），浅色/深色主题背景切换正常；截图见 `docs/screenshots/`。
 - `scripts/netroute.ps1` 已用 PowerShell 7.7.1 Parser 做过语法解析（SYNTAX OK）；**未在真实 Windows 上执行过**（当前工作机为 Linux），首次在 Windows 上运行时请先用只读命令 `adapters`、`routes list`、`diagnose` 验证，再测试写操作。
