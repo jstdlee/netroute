@@ -1,3 +1,13 @@
+# NetRoute v1.0.1
+
+测试与 CI 加固版本（应用功能与 v1.0.0 相同，可直接覆盖安装）。
+
+## 变更
+
+- 无头 UI 测试 19 → 23 条：规则启停 / 重复网段被高优先级跳过 / 删除 / 清除托管、诊断快照保存恢复、导出 route 脚本、禁用默认路由、端口 / DNS / traceroute 测试分支、自动跃点数开关、默认路由确认取消
+- 新增覆盖率门禁：`nsh test --coverage` 行覆盖率 **78.6%**（938/1193），CI 通过 `scripts/check-coverage.py` 强制 ≥75%
+- 文档与 CI 工作流更新（Linux job 跑覆盖率检查）
+
 # NetRoute v1.0.0
 
 首个公开版本：用长桥 Native Shell（NSH）TSX 开发的 Windows 原生路由 / 多网卡管理工具，GUI 与 CLI 共用一套 PowerShell 核心。
