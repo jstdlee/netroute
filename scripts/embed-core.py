@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "scripts" / "netroute.ps1"
 OUT = ROOT / "src" / "core-script.ts"
 
-script = SRC.read_text(encoding="utf-8")
+script = SRC.read_text(encoding="utf-8-sig")
 OUT.parent.mkdir(parents=True, exist_ok=True)
 OUT.write_text(
     "// Generated from scripts/netroute.ps1 by scripts/embed-core.py. Do not edit by hand.\n"

@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
   NetRoute core + CLI for Windows: multi-NIC, multi-route and NIC-binding manager.
