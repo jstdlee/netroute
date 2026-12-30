@@ -276,3 +276,90 @@ test("invalid DNS server is rejected", async () => {
   await app.press("id:dns-save");
   await app.waitUntil(() => app.texts().some((t) => t.includes("DNS 地址不合法")));
 });
+
+test("rules can be toggled, skipped, deleted and cleared", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-rules");
+  await app.waitFor("绑定规则");
+
+  await app.press("label:新增规则");
+  await app.waitFor("新增绑定规则");
+  await app.type("id:rule-name", "重复网段");
+  await app.press("label:网段（CIDR）");
+  await app.type("id:rule-match", "10.20.0.0/16");
+  await app.press("id:rule-interface");
+  await app.press("Ethernet 2  #7  10.0.0.5");
+  await app.press("id:rule-save");
+  await app.waitFor("重复网段");
+
+  await app.press("id:apply-rules");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("被更高优先级规则覆盖")));
+
+  await app.press("label:启用规则 重复网段");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("已停用")));
+
+  app.onDialog(() => "删除");
+  await app.press("label:删除规则 重复网段");
+  await app.waitUntil(() => !app.texts().some((t) => t === "重复网段"));
+
+  app.onDialog(() => "清除");
+  await app.press("label:清除托管");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("已清除")));
+});
+
+test("diagnose snapshot, export script, disable default and nettest variants", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-diagnose");
+  await app.waitFor("默认路由竞争");
+
+  await app.press("label:保存快照");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("快照已保存")));
+  await app.press("label:恢复最新快照");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("快照已恢复")));
+
+  await app.press("label:导出 route 脚本");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("netroute-routes.cmd")));
+
+  await app.type("id:nettest-target", "1.1.1.1");
+  await app.press("label:端口");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("TCP 开放")));
+
+  await app.clear("id:nettest-target");
+  await app.type("id:nettest-target", "api.openai.com");
+  await app.press("label:DNS");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("解析到 2 条")));
+  await app.press("label:路由追踪");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("traceroute 完成")));
+
+  app.onDialog(() => "禁用");
+  await app.press("label:禁用 >> nth=0");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("已删除路由 0.0.0.0/0")));
+});
+
+test("adapter automatic metric can be toggled and saved", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-adapters");
+  await app.waitFor("网卡");
+  await app.press("label:设置 Wi-Fi 接口跃点数");
+  await app.waitFor("接口跃点数（metric）");
+  await app.press("label:自动跃点数");
+  await app.press("label:保存");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("已恢复自动跃点数")));
+});
+
+test("adding a default route can be cancelled at the confirmation", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+  app.onDialog(() => "取消");
+  await app.press("label:新增路由");
+  await app.type("id:route-destination", "0.0.0.0/0");
+  await app.type("id:route-nexthop", "10.0.0.1");
+  await app.press("id:route-save");
+  await app.waitUntil(() => app.dialogs().some((d) => d.title?.includes("新增默认路由")));
+  expect(app.texts().some((t) => t.includes("已添加路由 0.0.0.0/0"))).toBe(false);
+});

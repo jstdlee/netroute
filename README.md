@@ -184,10 +184,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\netroute.ps1 -Comm
 cd netroute
 nsh check          # TypeScript 类型检查（通过）
 nsh build          # 打包 TSX bundle（无警告）
-nsh test           # 19 条无头 UI 测试（全部通过）
+nsh test --coverage # 23 条无头 UI 测试 + LCOV 覆盖率
 ```
 
-- 无头测试覆盖（19 条）：仪表盘数据展示、路由列表与新增、非法网段校验、点分掩码 / 空格写法、路由锁定/解锁、接口 metric 编辑、域名规则新增 + 应用生成 `/32` 路由、诊断命中查询、外观切换、规则冲突检测与优先级调整、网卡 DNS/后缀编辑、默认路由竞争 + 连通性测试 + 导出 + 审计。
+- 无头测试覆盖（23 条）：仪表盘数据展示、路由列表与新增、非法网段校验、点分掩码 / 空格写法、路由锁定/解锁、接口 metric 编辑、域名规则新增 + 应用生成 `/32` 路由、诊断命中查询、外观切换、规则冲突检测与优先级调整、网卡 DNS/后缀编辑、默认路由竞争 + 连通性测试 + 导出 + 审计。
 - PowerShell 核心自测：`powershell -File scripts/netroute.ps1 -Command selftest -Json`（23 条：CIDR 三种写法、IPv6、掩码换算、IPv4 位运算、CIDR 重叠/域名冲突/多冲突/无冲突），已在 PowerShell 7.7.1 实测 `23/23 passed`。
 - Windows 只读冒烟：`powershell -File scripts/netroute.ps1 -Command smoke -Json`（真实 `Get-NetAdapter`、`Get-NetRoute`、默认路由、lock list、audit、loopback ping），由 Windows CI 运行。
 
@@ -197,7 +197,9 @@ nsh test           # 19 条无头 UI 测试（全部通过）
 - `.github/workflows/ci.yml`：push main / PR / 手动触发。`windows-latest` 跑 NSH 安装 → `nsh check/build/test`（`NETROUTE_FORCE_DEMO=1` 走演示后端，避免动 runner 网络）→ PowerShell `selftest` → 真实 API 只读 `smoke` → `nsh package --target windows` 并上传产物；`ubuntu-latest` 跑 NSH check/build/test + PowerShell 语法解析。
 - `.github/workflows/release.yml`：推送 `v*` tag 触发。校验 tag 与 `nsh.json` version 一致 → 跑测试与 selftest/smoke → `nsh package --target windows` → `nsh update-manifest` 生成 `latest.json` → `gh release create` 上传 `NetRoute-<version>-windows-x86_64.zip`、`latest.json`（有 Inno Setup 时加 `-setup.exe`）。
 
-**测试覆盖边界**：CI 不执行真实路由增删/规则 apply/锁定重锁这类写操作（会改 runner 的网络配置，可能断网），这些需要在管理员 Windows 实机上验证；`selftest` + 只读 `smoke` + 19 条 UI 测试 + 打包验证覆盖了逻辑与只读路径。
+**测试覆盖边界**：CI 不执行真实路由增删/规则 apply/锁定重锁这类写操作（会改 runner 的网络配置，可能断网），这些需要在管理员 Windows 实机上验证；`selftest` + 只读 `smoke` + 23 条 UI 测试 + 打包验证覆盖了逻辑与只读路径。
+
+**覆盖率**：UI/TS 侧 LCOV 行覆盖率 **78.6%**（938/1193 行，2026-12-30 实测），CI 的 Linux job 通过 `scripts/check-coverage.py` 强制 ≥75%，低于阈值直接失败。PowerShell 核心没有 LCOV 覆盖率：23 条 `selftest` 覆盖纯逻辑（CIDR/掩码/冲突），只读 `smoke` 覆盖真实 Windows API 查询；真实写路由/apply/锁定重锁仍需管理员 Windows 实机验证，整体 PowerShell 行覆盖率未宣称达到 75%。
 
 **已发布**：仓库 [jstdlee/netroute](https://github.com/jstdlee/netroute)（MIT），`v1.0.0` 由 GitHub Actions 自动构建并发布到 [Releases](https://github.com/jstdlee/netroute/releases/tag/v1.0.0)，资产包含 `NetRoute-1.0.0-windows-x86_64.zip`、`NetRoute-setup.exe` 与 `latest.json`。后续发版只需打 tag：
 

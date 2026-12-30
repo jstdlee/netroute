@@ -84,7 +84,8 @@ jobs:
           nsh --version
           nsh check
           nsh build
-          nsh test
+          nsh test --coverage
+          python3 scripts/check-coverage.py .nsh/coverage/lcov.info 75
 
       - name: PowerShell syntax check
         shell: pwsh
