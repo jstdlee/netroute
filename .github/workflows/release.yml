@@ -82,7 +82,7 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $files = @()
           $files += Get-ChildItem .nsh\out -Filter "NetRoute-*-windows-x86_64.zip" | ForEach-Object { $_.FullName }
-          $files += Get-ChildItem .nsh\out -Filter "NetRoute-*-setup.exe" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+          $files += Get-ChildItem .nsh\out -Filter "NetRoute*-setup.exe" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
           $files += Get-ChildItem .nsh\out -Filter "latest.json" | ForEach-Object { $_.FullName }
           $files += Get-ChildItem .nsh\out -Filter "latest.json.sig" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
           $files += Get-ChildItem .nsh\out -Filter "notes*.md" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
