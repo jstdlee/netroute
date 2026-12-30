@@ -42,7 +42,7 @@ async function ensureCoreScript(): Promise<string> {
       const file = `${dir}/netroute.ps1`;
       // Windows PowerShell 5.1 parses .ps1 as ANSI unless the file has a UTF-8 BOM;
       // our core contains Chinese messages, so always write the BOM.
-      await fs.writeFile(file, "\uFEFF" + CORE_SCRIPT, "utf8");
+      await fs.writeFile(file, "\uFEFF" + CORE_SCRIPT);
       return file;
     })();
   }
