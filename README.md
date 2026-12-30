@@ -160,6 +160,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\netroute.ps1 -Comm
 - **通知**：需要 `capabilities.notifications: true`；Windows 上 `Notifications.show` 走系统 Toast（用户关闭该应用通知则静默失败，不影响 Toast 与托盘提示）。
 - **自动更新**：`nsh.json` 的 `"updater"` 配置源；启动时 `checkUpdates(true)` 静默检查，侧栏「检查更新」调用 `promptForUpdate()`。**当前 `github` 填的是占位 `jstdlee/netroute`**，请改成你的真实仓库，并在 Release 里上传 `nsh update-manifest` 生成的 `latest.json` 与安装包；否则检查更新会失败/无更新（静默检查不打扰）。
 
+## 权限与一键提权
+
+- NetRoute 默认以普通用户权限运行：只读查询（网卡/路由/诊断/审计/快照/导出）和规则配置编辑不需要管理员。
+- 需要管理员的写操作（路由增删改、规则 apply/refresh/clear、锁定/解锁/重锁、接口 metric/DNS、恢复快照）在 PowerShell 核心返回 `ADMIN_REQUIRED:` 时，GUI 不直接报错，而是弹出「需要管理员权限」对话框。
+- 点「以管理员身份重新运行」：先把本次动作（含参数）写入 `<dataDir>/pending-action.json`，再通过 `Start-Process -Verb RunAs` 以管理员身份启动同一个 `NetRoute.exe`；当前实例退出。新实例启动后读取并删除该文件，加载完数据后自动重放**这一次**失败的操作（路由添加/更新/删除、规则 apply/refresh/clear、锁定/解锁/重锁、DNS/metric、快照恢复），然后弹成功/失败提示。取消 UAC 或点「取消」则保持当前实例，不做任何改动。
+- CLI（`netroute.cmd` / `netroute.ps1`）仍然要求从管理员终端运行；一键提权只在 GUI 中提供。
+- 演示模式（Web/非 Windows）没有真实 UAC：添加 `192.0.2.0/24` 会模拟 `ADMIN_REQUIRED`，点提权按钮后演示后端模拟“已提权”并立即重放该动作，方便测试整条链路。
+
 ## 规则引擎 / 事务 / 持久化 / 导出实现说明
 
 - **有序规则引擎**：`state.rules` 数组顺序即优先级（`#1` 最优先）。`rules reorder -Id -Direction up|down` 交换位置；应用时第 `i` 条规则的实际路由 metric = `规则 metric + i`，同目标同网卡被更高优先级规则占用时跳过并在 diff 里标记 `skip`。`Get-RuleConflicts` / `detectRuleConflicts` 对 CIDR 重叠（IPv4 按前缀掩码、IPv6 按同地址）和重复域名给出冲突提示（不阻断应用）。
@@ -184,10 +192,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\netroute.ps1 -Comm
 cd netroute
 nsh check          # TypeScript 类型检查（通过）
 nsh build          # 打包 TSX bundle（无警告）
-nsh test --coverage # 23 条无头 UI 测试 + LCOV 覆盖率
+nsh test --coverage # 28 条无头 UI 测试 + LCOV 覆盖率
 ```
 
-- 无头测试覆盖（23 条）：仪表盘数据展示、路由列表与新增、非法网段校验、点分掩码 / 空格写法、路由锁定/解锁、接口 metric 编辑、域名规则新增 + 应用生成 `/32` 路由、诊断命中查询、外观切换、规则冲突检测与优先级调整、网卡 DNS/后缀编辑、默认路由竞争 + 连通性测试 + 导出 + 审计。
+- 无头测试覆盖（28 条）：仪表盘数据展示、路由列表与新增、非法网段校验、点分掩码 / 空格写法、路由锁定/解锁、接口 metric 编辑、域名规则新增 + 应用生成 `/32` 路由、诊断命中查询、外观切换、规则冲突检测与优先级调整、网卡 DNS/后缀编辑、默认路由竞争 + 连通性测试 + 导出 + 审计。
 - PowerShell 核心自测：`powershell -File scripts/netroute.ps1 -Command selftest -Json`（23 条：CIDR 三种写法、IPv6、掩码换算、IPv4 位运算、CIDR 重叠/域名冲突/多冲突/无冲突），已在 PowerShell 7.7.1 实测 `23/23 passed`。
 - Windows 只读冒烟：`powershell -File scripts/netroute.ps1 -Command smoke -Json`（真实 `Get-NetAdapter`、`Get-NetRoute`、默认路由、lock list、audit、loopback ping），由 Windows CI 运行。
 
@@ -197,9 +205,9 @@ nsh test --coverage # 23 条无头 UI 测试 + LCOV 覆盖率
 - `.github/workflows/ci.yml`：push main / PR / 手动触发。`windows-latest` 跑 NSH 安装 → `nsh check/build/test`（`NETROUTE_FORCE_DEMO=1` 走演示后端，避免动 runner 网络）→ PowerShell `selftest` → 真实 API 只读 `smoke` → `nsh package --target windows` 并上传产物；`ubuntu-latest` 跑 NSH check/build/test + PowerShell 语法解析。
 - `.github/workflows/release.yml`：推送 `v*` tag 触发。校验 tag 与 `nsh.json` version 一致 → 跑测试与 selftest/smoke → `nsh package --target windows` → `nsh update-manifest` 生成 `latest.json` → `gh release create` 上传 `NetRoute-<version>-windows-x86_64.zip`、`latest.json`（有 Inno Setup 时加 `-setup.exe`）。
 
-**测试覆盖边界**：CI 不执行真实路由增删/规则 apply/锁定重锁这类写操作（会改 runner 的网络配置，可能断网），这些需要在管理员 Windows 实机上验证；`selftest` + 只读 `smoke` + 23 条 UI 测试 + 打包验证覆盖了逻辑与只读路径。
+**测试覆盖边界**：CI 不执行真实路由增删/规则 apply/锁定重锁这类写操作（会改 runner 的网络配置，可能断网），这些需要在管理员 Windows 实机上验证；`selftest` + 只读 `smoke` + 28 条 UI 测试 + 打包验证覆盖了逻辑与只读路径。
 
-**覆盖率**：UI/TS 侧 LCOV 行覆盖率 **78.6%**（938/1193 行，2026-12-30 实测），CI 的 Linux job 通过 `scripts/check-coverage.py` 强制 ≥75%，低于阈值直接失败。PowerShell 核心没有 LCOV 覆盖率：23 条 `selftest` 覆盖纯逻辑（CIDR/掩码/冲突），只读 `smoke` 覆盖真实 Windows API 查询；真实写路由/apply/锁定重锁仍需管理员 Windows 实机验证，整体 PowerShell 行覆盖率未宣称达到 75%。
+**覆盖率**：UI/TS 侧 LCOV 行覆盖率 **75.1%**（987/1314 行，2026-12-30 实测），CI 的 Linux job 通过 `scripts/check-coverage.py` 强制 ≥75%，低于阈值直接失败。PowerShell 核心没有 LCOV 覆盖率：23 条 `selftest` 覆盖纯逻辑（CIDR/掩码/冲突），只读 `smoke` 覆盖真实 Windows API 查询；真实写路由/apply/锁定重锁仍需管理员 Windows 实机验证，整体 PowerShell 行覆盖率未宣称达到 75%。
 
 **已发布**：仓库 [jstdlee/netroute](https://github.com/jstdlee/netroute)（MIT），`v1.0.0` 由 GitHub Actions 自动构建并发布到 [Releases](https://github.com/jstdlee/netroute/releases/tag/v1.0.0)，资产包含 `NetRoute-1.0.0-windows-x86_64.zip`、`NetRoute-setup.exe` 与 `latest.json`。后续发版只需打 tag：
 

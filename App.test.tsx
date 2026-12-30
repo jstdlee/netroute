@@ -350,6 +350,77 @@ test("adapter automatic metric can be toggled and saved", async () => {
   await app.waitUntil(() => app.texts().some((t) => t.includes("已恢复自动跃点数")));
 });
 
+test("route dialog rejects out-of-range metric", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+  await app.press("label:新增路由");
+  await app.type("id:route-destination", "10.9.0.0/24");
+  await app.type("id:route-nexthop", "10.0.0.1");
+  await app.clear("id:route-metric");
+  await app.type("id:route-metric", "999999");
+  await app.press("id:route-save");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("metric 应为 0–65535 的整数")));
+});
+
+test("routes can be filtered by family and searched", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+  await app.press("label:IPv6");
+  await app.waitUntil(() => app.texts().some((t) => t === "::/0") && !app.texts().some((t) => t === "10.0.0.0/24"));
+  await app.press("label:全部");
+  await app.type("text:搜索目标、下一跳或网卡", "192.168");
+  await app.waitUntil(() => app.texts().some((t) => t === "192.168.8.0/24") && !app.texts().some((t) => t === "10.0.0.0/24"));
+});
+
+test("adapter metric rejects out-of-range values", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-adapters");
+  await app.waitFor("网卡");
+  await app.press("label:设置 Wi-Fi 接口跃点数");
+  await app.waitFor("接口跃点数（metric）");
+  await app.clear("id:metric-value");
+  await app.type("id:metric-value", "999999");
+  await app.press("id:metric-save");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("接口跃点数应为 0–65535 的整数")));
+});
+
+test("elevation dialog can be cancelled without replaying the action", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+  await app.press("label:新增路由");
+  await app.type("id:route-destination", "192.0.2.0/24");
+  await app.type("id:route-nexthop", "10.0.0.1");
+  await app.press("id:route-save");
+  await app.waitFor("需要管理员权限");
+  await app.press("label:取消 >> nth=0");
+  await app.waitUntil(() => !app.texts().some((t) => t.includes("需要管理员权限")));
+  expect(app.texts().some((t) => t.includes("已添加路由 192.0.2.0/24"))).toBe(false);
+});
+
+test("non-admin route add offers elevation and replays the failed action", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+  await app.press("label:新增路由");
+  await app.type("id:route-destination", "192.0.2.0/24");
+  await app.type("id:route-nexthop", "10.0.0.1");
+  await app.press("id:route-save");
+  await app.waitFor("需要管理员权限");
+  expect(app.texts().some((t) => t.includes("添加路由 192.0.2.0/24"))).toBe(true);
+  await app.press("id:elevation-confirm");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("已添加路由 192.0.2.0/24")));
+  await app.press("label:取消");
+  await app.waitUntil(() => app.texts().some((t) => t === "192.0.2.0/24"));
+});
+
 test("adding a default route can be cancelled at the confirmation", async () => {
   const app = await open("./App.tsx");
   await app.waitFor("仪表盘");

@@ -28,6 +28,74 @@ export const isWindows = process.platform === "windows" && !forceDemo;
 export const runtimeLabel = () =>
   isWindows ? "Windows 原生 · PowerShell 核心" : forceDemo ? "演示模式 · CI 测试" : "演示模式 · 非 Windows 预览";
 
+export interface PendingAction {
+  key: string;
+  label: string;
+  payload?: any;
+}
+
+export function isAdminRequiredError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { code?: string }).code === "ADMIN_REQUIRED";
+}
+
+function adminRequiredError(): Error {
+  const error = new Error("需要管理员权限") as Error & { code?: string };
+  error.code = "ADMIN_REQUIRED";
+  return error;
+}
+
+function pendingActionPath(): string | null {
+  return process.dataDir ? `${process.dataDir}/pending-action.json` : null;
+}
+
+/** Reads and removes the action saved before an elevated relaunch. */
+export async function takePendingAction(): Promise<PendingAction | null> {
+  const file = pendingActionPath();
+  if (!file) return null;
+  try {
+    const text = await fs.readFile(file, "utf8");
+    try {
+      await fs.unlink(file);
+    } catch {}
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed.key === "string" && typeof parsed.label === "string") {
+      return parsed as PendingAction;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Saves the pending action and relaunches the packaged app elevated (UAC).
+ * Demo mode simulates a successful elevation instead of launching a process.
+ */
+export async function relaunchElevated(pending: PendingAction): Promise<"relaunched" | "demo"> {
+  if (!isWindows) {
+    demoAdmin = true;
+    return "demo";
+  }
+  const file = pendingActionPath();
+  if (!file) throw new Error("无法写入待执行动作文件（dataDir 不可用）");
+  await fs.writeFile(file, JSON.stringify(pending));
+  const script = [
+    "$ErrorActionPreference='Stop';",
+    "$me = Get-CimInstance Win32_Process -Filter \"ProcessId=$PID\";",
+    "$parent = Get-CimInstance Win32_Process -Filter \"ProcessId=$($me.ParentProcessId)\";",
+    "if (-not $parent) { throw 'parent process not found' };",
+    "$exe = $parent.ExecutablePath;",
+    "if (-not $exe) { $exe = (Get-Process -Id $parent.ProcessId).Path };",
+    "if (-not $exe) { throw 'cannot resolve executable path' };",
+    "Start-Process -FilePath $exe -Verb RunAs",
+  ].join(" ");
+  const res = await process.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { timeoutMs: 120000 });
+  if (res.code !== 0) {
+    throw new Error((res.stderr || res.stdout || "提权请求失败").trim());
+  }
+  return "relaunched";
+}
+
 // ---------------------------------------------------------------------------
 // Windows bridge: the GUI and the CLI share scripts/netroute.ps1.
 // ---------------------------------------------------------------------------
@@ -61,7 +129,9 @@ function parseJsonOutput(stdout: string, stderr: string, code: number | null | u
     throw new Error(clean.slice(0, 300));
   }
   if (parsed && parsed.ok === false) {
-    throw new Error(parsed.error || "操作失败");
+    const message = String(parsed.error || "操作失败");
+    if (message.startsWith("ADMIN_REQUIRED:")) throw adminRequiredError();
+    throw new Error(message);
   }
   return parsed;
 }
@@ -268,6 +338,8 @@ const demoDns: Record<string, { ip: string; ttl: number }[]> = {
 let demoSnapshot: { createdAt: string; routes: RouteEntry[]; rules: BindRule[] } | null = null;
 let demoLockStatus: LockStatus | null = null;
 const demoAudit: AuditEntry[] = [];
+// Demo-only: adding 192.0.2.0/24 (TEST-NET-1) simulates an operation that needs elevation.
+let demoAdmin = false;
 
 function demoLog(action: string, detail: string) {
   demoAudit.push({ at: new Date().toISOString(), action, detail, admin: true });
@@ -630,6 +702,8 @@ export async function addRoute(input: RouteInput): Promise<RouteEntry> {
     ]);
     return res.route as RouteEntry;
   }
+  const parsed = parseDestination(input.destination);
+  if (!demoAdmin && parsed.ok && parsed.cidr === "192.0.2.0/24") throw adminRequiredError();
   return demoAddRoute(input);
 }
 

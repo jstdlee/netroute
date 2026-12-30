@@ -132,7 +132,7 @@ function Test-Admin {
 
 function Require-Admin {
   if (-not (Test-Admin)) {
-    Fail "Administrator privileges are required for this operation. Run NetRoute as Administrator (or start an elevated PowerShell)."
+    Fail "ADMIN_REQUIRED: Administrator privileges are required for this operation. Run NetRoute as Administrator (or start an elevated PowerShell)."
   }
 }
 

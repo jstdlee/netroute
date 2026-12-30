@@ -163,7 +163,7 @@ export function Routes() {
         onAction={openCreate}
       />
 
-      <View class="flex-row items-center gap-3 pb-3">
+      <View class="flex-row flex-wrap items-center gap-3 pb-3">
         <View class="shrink-0">
           <Segmented
             label="地址族筛选"
@@ -181,7 +181,7 @@ export function Routes() {
           onChange={(value) => query.set(value)}
           placeholder="搜索目标、下一跳或网卡"
           label="搜索路由"
-          class="min-w-0 flex-1"
+          class="min-w-48 flex-1"
           testID="route-search"
         />
         <Text class="shrink-0 text-xs text-muted-foreground">{filteredRoutes().length} 条</Text>

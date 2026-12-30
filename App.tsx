@@ -3,6 +3,7 @@ import { Application, Tray, Window } from "nsh/desktop";
 import { Sidebar } from "./src/components/Sidebar";
 import { TopBar } from "./src/components/TopBar";
 import { ToastHost } from "./src/components/ToastHost";
+import { ElevationDialog } from "./src/components/ElevationDialog";
 import { Dashboard } from "./src/pages/Dashboard";
 import { Adapters } from "./src/pages/Adapters";
 import { Routes } from "./src/pages/Routes";
@@ -11,6 +12,7 @@ import { Diagnose } from "./src/pages/Diagnose";
 import { icons } from "./src/ui/icons";
 import {
   allLocked,
+  bootstrap,
   checkUpdates,
   currentLockStatus,
   currentPage,
@@ -18,7 +20,6 @@ import {
   isDemo,
   isLockWatcherActive,
   reconcileNow,
-  refreshAll,
 } from "./src/store";
 
 function showMainWindow() {
@@ -30,7 +31,7 @@ function hideMainWindow() {
 }
 
 function App() {
-  void refreshAll();
+  void bootstrap();
   void initNotifications();
   // Startup update check: quiet in dev/web, prompts only when a newer release exists.
   if (!isDemo()) void checkUpdates(true);
@@ -106,6 +107,7 @@ function App() {
         </View>
       </View>
       <ToastHost />
+      <ElevationDialog />
     </View>
   );
 }
