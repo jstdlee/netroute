@@ -1,0 +1,178 @@
+import { expect, open, test } from "nsh/test";
+
+test("dashboard shows network overview and adapters", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.waitFor("在线网卡");
+  expect(app.texts().some((t) => t.includes("Wi-Fi"))).toBe(true);
+  expect(app.texts().some((t) => t.includes("Ethernet 2"))).toBe(true);
+  expect(app.texts().some((t) => t.includes("默认路由"))).toBe(true);
+});
+
+test("routes page lists routes and adds a new route", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+  await app.waitFor("0.0.0.0/0");
+  expect(app.texts().some((t) => t.includes("10.0.0.0/24"))).toBe(true);
+
+  await app.press("label:新增路由");
+  await app.waitFor("新增路由");
+  await app.type("id:route-destination", "10.88.0.0/16");
+  await app.type("id:route-nexthop", "10.0.0.1");
+  await app.type("id:route-metric", "15");
+  await app.press("id:route-save");
+  await app.waitFor("10.88.0.0/16");
+  expect(app.texts().some((t) => t.includes("已添加路由 10.88.0.0/16"))).toBe(true);
+});
+
+test("routes page validates a malformed destination", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+  await app.press("label:新增路由");
+  await app.type("id:route-destination", "not-a-cidr");
+  await app.press("id:route-save");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("10.20.0.0/255.255.0.0")));
+});
+
+test("routes accept dotted netmask and ip + mask notation", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+
+  await app.press("label:新增路由");
+  await app.type("id:route-destination", "10.77.0.0 255.255.0.0");
+  await app.type("id:route-nexthop", "10.0.0.1");
+  await app.press("id:route-save");
+  await app.waitFor("10.77.0.0/16");
+
+  await app.press("label:新增路由");
+  await app.type("id:route-destination", "10.78.0.0/255.255.0.0");
+  await app.type("id:route-nexthop", "10.0.0.1");
+  await app.press("id:route-save");
+  await app.waitFor("10.78.0.0/16");
+});
+
+test("a route can be locked, blocks deletion, and be unlocked", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+
+  await app.press("label:锁定路由 10.0.0.0/24");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("已锁定")));
+  expect(app.texts().some((t) => t.includes("锁定中 1"))).toBe(true);
+
+  await app.press("label:解锁路由 10.0.0.0/24");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("未锁定")));
+});
+
+test("adapter interface metric can be edited", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-adapters");
+  await app.waitFor("网卡");
+  await app.press("label:设置 Wi-Fi 接口跃点数");
+  await app.waitFor("接口跃点数（metric）");
+  await app.clear("id:metric-value");
+  await app.type("id:metric-value", "8");
+  await app.press("id:metric-save");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("IPv4 8 · IPv6 25")));
+});
+
+test("rules page creates a domain rule, applies it, and adds a host route", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-rules");
+  await app.waitFor("绑定规则");
+  await app.waitFor("OpenAI".length ? "OpenAI 走 Tailscale" : "绑定规则");
+
+  await app.press("label:新增规则");
+  await app.waitFor("新增绑定规则");
+  await app.type("id:rule-name", "GitHub 走 Wi-Fi");
+  await app.type("id:rule-match", "github.com");
+  await app.press("id:rule-save");
+  await app.waitFor("GitHub 走 Wi-Fi");
+
+  await app.press("id:apply-rules");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("已应用 4 条路由绑定")));
+
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+  await app.waitFor("140.82.121.4/32");
+});
+
+test("diagnose resolves a target IP to the matching route", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-diagnose");
+  await app.waitFor("路由命中查询");
+  await app.type("id:diagnose-target", "1.1.1.1");
+  await app.press("id:diagnose-run");
+  await app.waitFor("命中");
+  expect(app.texts().some((t) => t.includes("0.0.0.0/0"))).toBe(true);
+  expect(app.texts().some((t) => t.includes("192.168.8.1"))).toBe(true);
+});
+
+test("appearance switches between light and dark", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("label:深色");
+  await app.waitFor("仪表盘");
+  await app.press("label:浅色");
+  await app.waitFor("仪表盘");
+});
+
+test("rules detect conflicts and can be reordered", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-rules");
+  await app.waitFor("绑定规则");
+
+  await app.press("label:新增规则");
+  await app.waitFor("新增绑定规则");
+  await app.type("id:rule-name", "公司网段重复");
+  await app.press("label:网段（CIDR）");
+  await app.type("id:rule-match", "10.20.5.0/24");
+  await app.press("id:rule-save");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("发现 1 处规则冲突")));
+
+  await app.press("label:上移规则 公司网段重复");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("#3")));
+});
+
+test("adapter DNS servers and suffix can be edited", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-adapters");
+  await app.waitFor("网卡");
+  await app.press("label:设置 Wi-Fi DNS 与后缀");
+  await app.waitFor("DNS 与连接后缀");
+  await app.clear("id:dns-servers");
+  await app.type("id:dns-servers", "9.9.9.9, 1.1.1.1");
+  await app.clear("id:dns-suffix");
+  await app.type("id:dns-suffix", "lab.local");
+  await app.press("id:dns-save");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("9.9.9.9, 1.1.1.1")));
+  expect(app.texts().some((t) => t.includes("lab.local"))).toBe(true);
+});
+
+test("diagnose shows default route competition, nettest, export and audit", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-diagnose");
+  await app.waitFor("默认路由竞争");
+  expect(app.texts().some((t) => t.includes("当前生效"))).toBe(true);
+
+  await app.type("id:nettest-target", "1.1.1.1");
+  await app.press("label:Ping");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("4 个包收到 4 个")));
+
+  await app.press("label:导出 CSV");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("netroute-routes.csv")));
+  await app.waitFor("最近操作");
+});

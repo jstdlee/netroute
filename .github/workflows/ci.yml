@@ -1,0 +1,103 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows 10/11 · NSH + PowerShell
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install NSH
+        shell: pwsh
+        run: irm https://nsh.dev/install.ps1 | iex
+
+      - name: Tool versions
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:LOCALAPPDATA\nsh\bin;$env:PATH"
+          nsh --version
+          powershell -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+
+      - name: NSH check, build and UI tests (demo backend)
+        shell: pwsh
+        env:
+          NETROUTE_FORCE_DEMO: "1"
+        run: |
+          $env:PATH = "$env:LOCALAPPDATA\nsh\bin;$env:PATH"
+          nsh check
+          nsh build
+          nsh test
+
+      - name: PowerShell core selftest
+        shell: pwsh
+        run: |
+          $out = powershell -NoProfile -ExecutionPolicy Bypass -File scripts/netroute.ps1 -Command selftest -Json
+          $out
+          $r = $out | ConvertFrom-Json
+          if (-not $r.ok -or -not $r.success) { throw "selftest failed" }
+
+      - name: PowerShell read-only smoke (real Windows network APIs)
+        shell: pwsh
+        run: |
+          $out = powershell -NoProfile -ExecutionPolicy Bypass -File scripts/netroute.ps1 -Command smoke -Json
+          $out
+          $r = $out | ConvertFrom-Json
+          if (-not $r.ok -or -not $r.success) { throw "smoke failed" }
+
+      - name: Package Windows app
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:LOCALAPPDATA\nsh\bin;$env:PATH"
+          nsh package --target windows
+          Get-ChildItem .nsh\out -Recurse | Select-Object FullName, Length
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetRoute-windows
+          path: .nsh/out/
+          if-no-files-found: error
+
+  linux:
+    name: Linux · NSH + PowerShell syntax
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install NSH
+        run: curl -fsSL https://nsh.dev/install.sh | sh
+
+      - name: NSH check, build and UI tests (demo backend)
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          nsh --version
+          nsh check
+          nsh build
+          nsh test
+
+      - name: PowerShell syntax check
+        shell: pwsh
+        run: |
+          $errors = $null
+          $tokens = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path scripts/netroute.ps1),
+            [ref]$tokens,
+            [ref]$errors
+          ) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error ("{0}: {1}" -f $_.Extent.StartLineNumber, $_.Message) }
+            exit 1
+          }
+          Write-Host "PowerShell syntax OK"

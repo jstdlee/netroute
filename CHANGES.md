@@ -1,0 +1,30 @@
+# NetRoute v1.0.0
+
+首个公开版本：用长桥 Native Shell（NSH）TSX 开发的 Windows 原生路由 / 多网卡管理工具，GUI 与 CLI 共用一套 PowerShell 核心。
+
+## 功能
+
+- 网卡枚举：物理/虚拟网卡、GUID、MAC、IPv4/IPv6、网关、DNS、DNS 后缀、接口 metric（IPv4/IPv6）
+- 接口设置：接口跃点数（IPv4 / IPv6 / 两者，自动跃点）、DNS 服务器、连接特定 DNS 后缀
+- 路由表：IPv4/IPv6 路由 CRUD；目标支持 `10.20.0.0/16`、`10.20.0.0/255.255.0.0`、`10.20.0.0 255.255.0.0` 三种写法；持久化路由；默认路由二次确认
+- 路由锁定：一键锁定/解锁；后台守护每 4 秒对账，路由丢失或 metric 漂移自动重锁；失败/恢复弹 Toast、系统通知与托盘提示
+- 绑定规则（有序规则引擎）：优先级上移/下移、命中计数、CIDR 重叠/同域名冲突检测；事务性 apply，失败整体回滚并给出 diff
+- 域名规则：解析 A/AAAA、记录 TTL；手动刷新 + 守护每约 60 秒自动检测 DNS 变化并重建主机路由
+- 接口 GUID 持久化：规则/锁定按 GUID + 别名解析当前 ifIndex，VPN 重建后仍能找回网卡
+- 诊断：目标 IP 命中路由查询、默认路由竞争（总代价排序 + 当前生效 + 一键禁用）、连通性测试（Ping / 端口 / DNS / traceroute）、健康检查
+- 配置：快照保存/恢复、导出 route 脚本 / CSV / JSON、最近操作审计日志
+- 桌面集成：最小化到系统托盘、托盘菜单、开机自启、NSH 内置自动更新（`nsh/updater`）
+- CLI：`scripts/netroute.cmd` / `scripts/netroute.ps1`，全部命令支持 `-Json`
+
+## 测试与构建
+
+- `nsh check` / `nsh build` / `nsh test`（12 条无头 UI 测试）
+- Windows CI：PowerShell 核心 `selftest`（CIDR/掩码/冲突检测）+ 只读 `smoke`（真实 `Get-NetAdapter` / `Get-NetRoute` / loopback ping）
+- Linux CI：NSH 类型检查、构建、UI 测试 + PowerShell 语法解析
+- 发布由 GitHub Actions 在 `v*` tag 上构建：`nsh package --target windows` + `nsh update-manifest` 生成 `latest.json`
+
+## 已知限制
+
+- 按进程强制绑定（ForceBindIP / WFP）、DHCP/静态 IP、Profile 自动切换尚未实现
+- 路由/规则写入需要管理员权限
+- 自动更新源默认指向 `jstdlee/netroute`，需在 Release 中提供 `latest.json` 与 Windows 压缩包

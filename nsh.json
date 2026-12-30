@@ -1,0 +1,40 @@
+{
+  "name": "NetRoute",
+  "id": "com.jstdlee.netroute",
+  "version": "1.0.0",
+  "build": 1,
+  "appearance": "system",
+  "theme": "theme.json",
+  "window": {
+    "title": "NetRoute",
+    "defaultSize": { "width": 1160, "height": 760 },
+    "minSize": { "width": 960, "height": 620 },
+    "closeOnPress": false,
+    "titleBar": {
+      "style": "hidden",
+      "height": 44
+    }
+  },
+  "updater": {
+    "github": "jstdlee/netroute"
+  },
+  "capabilities": {
+    "application": true,
+    "notifications": true,
+    "windows": { "kinds": ["normal"], "max": 4 },
+    "fs": {
+      "read": ["${dataDir}"],
+      "write": ["${dataDir}"]
+    },
+    "process": {
+      "exit": true,
+      "execute": [
+        "powershell.exe",
+        "powershell",
+        "pwsh.exe",
+        "pwsh"
+      ],
+      "env": ["LOCALAPPDATA", "APPDATA", "ProgramFiles", "NETROUTE_FORCE_DEMO"]
+    }
+  }
+}

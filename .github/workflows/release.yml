@@ -1,0 +1,97 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows-release:
+    name: Build, test and release (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify tag matches nsh.json version
+        shell: pwsh
+        run: |
+          $version = (Get-Content nsh.json -Raw | ConvertFrom-Json).version
+          $expected = "v$version"
+          if ($env:GITHUB_REF_NAME -ne $expected) {
+            throw "Tag $env:GITHUB_REF_NAME does not match nsh.json version $version (expected $expected)"
+          }
+          Write-Host "Tag $env:GITHUB_REF_NAME matches nsh.json version $version"
+
+      - name: Install NSH
+        shell: pwsh
+        run: irm https://nsh.dev/install.ps1 | iex
+
+      - name: Install Inno Setup (optional installer build)
+        shell: pwsh
+        continue-on-error: true
+        run: choco install innosetup --no-progress -y
+
+      - name: NSH check, build and UI tests (demo backend)
+        shell: pwsh
+        env:
+          NETROUTE_FORCE_DEMO: "1"
+        run: |
+          $env:PATH = "$env:LOCALAPPDATA\nsh\bin;$env:PATH"
+          nsh check
+          nsh build
+          nsh test
+
+      - name: PowerShell core selftest + read-only smoke
+        shell: pwsh
+        run: |
+          $out = powershell -NoProfile -ExecutionPolicy Bypass -File scripts/netroute.ps1 -Command selftest -Json
+          $out
+          $r = $out | ConvertFrom-Json
+          if (-not $r.ok -or -not $r.success) { throw "selftest failed" }
+          $smoke = powershell -NoProfile -ExecutionPolicy Bypass -File scripts/netroute.ps1 -Command smoke -Json
+          $smoke
+          $s = $smoke | ConvertFrom-Json
+          if (-not $s.ok -or -not $s.success) { throw "smoke failed" }
+
+      - name: Package Windows app
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:LOCALAPPDATA\nsh\bin;$env:PATH"
+          nsh package --target windows
+          Get-ChildItem .nsh\out -Recurse | Select-Object FullName, Length
+
+      - name: Write update manifest (latest.json)
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:LOCALAPPDATA\nsh\bin;$env:PATH"
+          $zip = Get-ChildItem .nsh\out -Filter "NetRoute-*-windows-x86_64.zip" | Select-Object -First 1
+          if (-not $zip) { throw "No Windows zip archive found in .nsh/out" }
+          $baseUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME"
+          nsh update-manifest $zip.FullName --notes CHANGES.md --base-url $baseUrl -o .nsh\out
+          Get-ChildItem .nsh\out | Select-Object Name, Length
+
+      - name: Create GitHub Release and upload assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $files = @()
+          $files += Get-ChildItem .nsh\out -Filter "NetRoute-*-windows-x86_64.zip" | ForEach-Object { $_.FullName }
+          $files += Get-ChildItem .nsh\out -Filter "NetRoute-*-setup.exe" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+          $files += Get-ChildItem .nsh\out -Filter "latest.json" | ForEach-Object { $_.FullName }
+          $files += Get-ChildItem .nsh\out -Filter "latest.json.sig" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+          $files += Get-ChildItem .nsh\out -Filter "notes*.md" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+          if ($files.Count -eq 0) { throw "No release assets found" }
+          Write-Host "Assets:"; $files | ForEach-Object { Write-Host " - $_" }
+          gh release create $tag @files --title "NetRoute $tag" --notes-file CHANGES.md --verify-tag
+
+      - name: Verify release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release view $env:GITHUB_REF_NAME --json url,assets
