@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { runPowerShell } from "./src/api";
 
 test("dashboard shows network overview and adapters", async () => {
   const app = await open("./App.tsx");
@@ -7,6 +8,17 @@ test("dashboard shows network overview and adapters", async () => {
   expect(app.texts().some((t) => t.includes("Wi-Fi"))).toBe(true);
   expect(app.texts().some((t) => t.includes("Ethernet 2"))).toBe(true);
   expect(app.texts().some((t) => t.includes("默认路由"))).toBe(true);
+  await app.press("label:刷新");
+});
+
+test("PowerShell bridge falls back and fails cleanly when no shell exists", async () => {
+  let failed = false;
+  try {
+    await runPowerShell(["-NoProfile", "-Command", "Write-Output ok"], 3000);
+  } catch {
+    failed = true;
+  }
+  expect(failed).toBe(true);
 });
 
 test("routes page lists routes and adds a new route", async () => {

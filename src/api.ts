@@ -102,7 +102,7 @@ export async function relaunchElevated(pending: PendingAction): Promise<"relaunc
 
 let scriptReady: Promise<string> | null = null;
 
-async function runPowerShell(args: string[], timeoutMs: number) {
+export async function runPowerShell(args: string[], timeoutMs: number) {
   try {
     const res = await process.run("powershell.exe", args, { timeoutMs });
     if (res.code !== 0 && !String(res.stdout || "").trim() && !String(res.stderr || "").trim()) {
