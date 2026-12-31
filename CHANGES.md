@@ -1,3 +1,10 @@
+# NetRoute v1.0.4
+
+## 修复
+
+- Windows 平台检测改为 `[System.Environment]::OSVersion.Platform -eq Win32NT`（并保留 `$env:OS` / `$env:WINDIR` 兜底），不再因为 NSH 子进程环境缺少 `OS` 变量而在 Windows 上误报「NetRoute core runs on Windows only (Windows PowerShell 5.1+)」。
+- 该错误提示里的 `(Windows PowerShell 5.1+)` 已删除，统一为 `NetRoute core runs on Windows only.`。
+
 # NetRoute v1.0.3
 
 ## 修复

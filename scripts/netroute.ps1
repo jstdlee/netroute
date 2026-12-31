@@ -50,10 +50,10 @@ param(
 $ErrorActionPreference = "Stop"
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
-$script:IsWindowsHost = ($env:OS -eq "Windows_NT")
+$script:IsWindowsHost = ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) -or ($env:OS -eq "Windows_NT") -or ([bool]$env:WINDIR)
 if (-not $script:IsWindowsHost) {
   if ($Json) {
-    @{ ok = $false; error = "NetRoute core runs on Windows only (Windows PowerShell 5.1+)." } | ConvertTo-Json -Compress
+    @{ ok = $false; error = "NetRoute core runs on Windows only." } | ConvertTo-Json -Compress
   } else {
     Write-Error "NetRoute core runs on Windows only."
   }
