@@ -37,6 +37,22 @@ export interface RouteEntry {
   locked: boolean;
 }
 
+/** A route NetRoute created: kept in state so it can be disabled and re-enabled at any time. */
+export interface RouteHistoryEntry {
+  id: string;
+  family: Family;
+  destination: string;
+  nextHop: string;
+  interfaceIndex: number;
+  interfaceAlias: string;
+  interfaceGuid: string;
+  metric: number;
+  persistent: boolean;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface LockedRoute {
   key: string;
   destination: string;

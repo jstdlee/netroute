@@ -415,6 +415,77 @@ test("routes can be filtered by family and searched", async () => {
   await app.waitFor("没有匹配的路由");
 });
 
+test("routes can be sorted by metric and the direction can be flipped", async () => {
+  const app = await open("./App.tsx", { width: 1160, height: 760 });
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+  const firstRow = () => {
+    const texts = app.texts();
+    const start = texts.findIndex((t) => /^\d+ 条$/.test(t)) + 1;
+    for (let i = start; i < texts.length; i++) {
+      if (texts[i].includes("/") && !texts[i].includes(" ")) return texts[i];
+    }
+    return null;
+  };
+  // 默认 (core) order: the default route comes first.
+  expect(firstRow()).toBe("0.0.0.0/0");
+  await app.press("id:route-sort");
+  await app.press("metric");
+  await app.waitUntil(() => firstRow() === "100.64.0.0/10");
+  await app.press("id:route-sort-dir");
+  await app.waitUntil(() => firstRow() === "::/0");
+});
+
+test("disabling a route moves it to 路由历史 and re-enabling restores it", async () => {
+  const app = await open("./App.tsx", { width: 1160, height: 760 });
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+  await app.waitFor("路由历史（已添加的路由）");
+  expect(app.texts().some((t) => t === "已停用")).toBe(false);
+
+  app.onDialog(() => "停用");
+  await app.press("label:停用路由 100.64.0.0/10");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("已停用路由 100.64.0.0/10")));
+  await app.waitUntil(() => app.texts().some((t) => t === "已停用"));
+  // it left the live table: only the history row shows the destination now
+  expect(app.texts().filter((t) => t === "100.64.0.0/10").length).toBe(1);
+  await app.press("label:关闭通知");
+
+  await app.press("label:启用历史路由 100.64.0.0/10");
+  await app.waitUntil(() => app.texts().some((t) => t === "已启用"));
+  await app.waitUntil(() => app.texts().filter((t) => t === "100.64.0.0/10").length === 2);
+});
+
+test("route history keeps a disabled route with its details and can forget it", async () => {
+  const app = await open("./App.tsx", { width: 1160, height: 760 });
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+
+  await app.press("label:新增路由");
+  await app.type("id:route-destination", "10.55.0.0/16");
+  await app.type("id:route-nexthop", "10.0.0.1");
+  await app.press("id:route-save");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("已添加路由 10.55.0.0/16")));
+  await app.press("label:关闭通知");
+
+  app.onDialog(() => "停用");
+  await app.press("label:停用路由 10.55.0.0/16");
+  await app.waitUntil(() => app.texts().some((t) => t === "已停用"));
+  // the entry survives with its destination, next hop and metric
+  const texts = app.texts();
+  expect(texts.some((t) => t === "10.55.0.0/16")).toBe(true);
+  expect(texts.some((t) => t === "10.0.0.1")).toBe(true);
+  expect(texts.some((t) => t.includes("metric 25") && t.includes("创建于"))).toBe(true);
+  await app.press("label:关闭通知");
+
+  app.onDialog(() => "移除");
+  await app.press("label:移除历史路由 10.55.0.0/16");
+  await app.waitUntil(() => !app.texts().some((t) => t === "10.55.0.0/16"));
+});
+
 test("adapter metric rejects out-of-range values", async () => {
   const app = await open("./App.tsx");
   await app.waitFor("仪表盘");

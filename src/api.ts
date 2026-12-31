@@ -16,6 +16,7 @@ import type {
   NettestResult,
   ResolvedRoute,
   RouteEntry,
+  RouteHistoryEntry,
   RouteInput,
   RuleInput,
   RuleTestMatch,
@@ -89,6 +90,25 @@ export function routeDeleteArgs(route: RouteEntry, force = false): string[] {
     "-Persistent", onOff(route.persistent),
     ...(force ? ["-Force"] : []),
   ];
+}
+
+export function routeDisableArgs(route: RouteEntry, force = false): string[] {
+  return [
+    "-Command", "routes", "-Action", "disable",
+    "-Destination", route.destination,
+    "-InterfaceIndex", String(route.interfaceIndex),
+    "-NextHop", route.nextHop,
+    "-Persistent", onOff(route.persistent),
+    ...(force ? ["-Force"] : []),
+  ];
+}
+
+export function routeEnableArgs(entry: RouteHistoryEntry): string[] {
+  return ["-Command", "routes", "-Action", "enable", "-Id", entry.id];
+}
+
+export function routeForgetArgs(entry: RouteHistoryEntry): string[] {
+  return ["-Command", "routes", "-Action", "forget", "-Id", entry.id];
 }
 
 export function adapterMetricArgs(
@@ -524,6 +544,8 @@ let demoLockStatus: LockStatus | null = null;
 const demoAudit: AuditEntry[] = [];
 // Demo-only: adding 192.0.2.0/24 (TEST-NET-1) simulates an operation that needs elevation.
 let demoAdmin = false;
+// Routes added through NetRoute (demo mirror of the core's state.routeHistory).
+const demoRouteHistory: RouteHistoryEntry[] = [];
 
 function demoLog(action: string, detail: string, command = "", steps: string[] = []) {
   const entry: AuditEntry = { at: new Date().toISOString(), action, detail, admin: true };
@@ -655,6 +677,50 @@ function resolveDemo(target: string): ResolvedRoute | null {
   return best ? toResolved(target, best) : null;
 }
 
+function demoUpsertHistory(
+  destination: string,
+  interfaceIndex: number,
+  nextHop: string,
+  metric: number,
+  persistent: boolean,
+  enabled: boolean,
+): RouteHistoryEntry {
+  const key = routeId(destination, interfaceIndex, nextHop);
+  const existing = demoRouteHistory.find((h) => routeId(h.destination, h.interfaceIndex, h.nextHop) === key);
+  const now = new Date().toISOString();
+  if (existing) {
+    existing.metric = metric;
+    existing.persistent = persistent;
+    existing.enabled = enabled;
+    existing.updatedAt = now;
+    return existing;
+  }
+  const entry: RouteHistoryEntry = {
+    id: Math.random().toString(16).slice(2, 10).padEnd(8, "0").slice(0, 8),
+    family: destination.includes(":") ? "IPv6" : "IPv4",
+    destination,
+    nextHop,
+    interfaceIndex,
+    interfaceAlias: adapterAlias(interfaceIndex),
+    interfaceGuid: adapterGuid(interfaceIndex),
+    metric,
+    persistent,
+    enabled,
+    createdAt: now,
+    updatedAt: now,
+  };
+  demoRouteHistory.push(entry);
+  return entry;
+}
+
+function demoRemoveHistory(destination: string, interfaceIndex: number, nextHop: string) {
+  for (let i = demoRouteHistory.length - 1; i >= 0; i--) {
+    const h = demoRouteHistory[i];
+    const same = h.destination === destination && h.interfaceIndex === interfaceIndex && (!nextHop || h.nextHop === nextHop);
+    if (same) demoRouteHistory.splice(i, 1);
+  }
+}
+
 function demoAddRoute(input: RouteInput, log = true): RouteEntry {
   const checked = parseDestination(input.destination);
   if (!checked.ok) throw new Error(checked.error ?? "目标网段格式不正确");
@@ -680,6 +746,7 @@ function demoAddRoute(input: RouteInput, log = true): RouteEntry {
   };
   if (existingIndex >= 0) demoRoutes[existingIndex] = entry;
   else demoRoutes.push(entry);
+  if (log) demoUpsertHistory(dest, input.interfaceIndex, nextHop, entry.metric, entry.persistent, true);
   if (log) {
     demoLog(
       "routes.add",
@@ -701,6 +768,7 @@ function demoDeleteRoute(route: RouteEntry, force: boolean, log = true): number 
     if (demoRoutes[i].id === route.id) demoRoutes.splice(i, 1);
   }
   if (demoRoutes.length === before) throw new Error("未找到要删除的路由");
+  if (log) demoRemoveHistory(route.destination, route.interfaceIndex, route.nextHop);
   if (log) {
     demoLog(
       "routes.delete",
@@ -710,6 +778,67 @@ function demoDeleteRoute(route: RouteEntry, force: boolean, log = true): number 
     );
   }
   return before - demoRoutes.length;
+}
+
+/** Demo `routes disable`: the route leaves the live table but stays in history (enabled=false). */
+function demoDisableRoute(route: RouteEntry, force: boolean): { destination: string; history: RouteHistoryEntry[] } {
+  const target = demoRoutes.find((r) => r.id === route.id) ?? route;
+  const metric = target.metric;
+  const persistent = target.persistent;
+  demoDeleteRoute(target, force, false);
+  demoUpsertHistory(target.destination, target.interfaceIndex, target.nextHop, metric, persistent, false);
+  demoLog(
+    "routes.disable",
+    `dest=${target.destination} if=${target.interfaceIndex} nextHop=${target.nextHop} metric=${metric}`,
+    `netroute.cmd routes disable -Destination ${target.destination} -InterfaceIndex ${target.interfaceIndex} -NextHop ${target.nextHop} -Persistent ${onOff(persistent)}${force ? " -Force" : ""}`,
+    [`Remove-NetRoute -DestinationPrefix ${target.destination} -InterfaceIndex ${target.interfaceIndex} -NextHop ${target.nextHop} -AddressFamily ${target.family} -Confirm:$false`],
+  );
+  return { destination: target.destination, history: clone(demoRouteHistory) };
+}
+
+/** Demo `routes enable`: re-adds the stored route and marks the history entry enabled. */
+function demoEnableRoute(entry: RouteHistoryEntry): { route: RouteEntry; history: RouteHistoryEntry[] } {
+  const target = demoRouteHistory.find((h) => h.id === entry.id);
+  if (!target) throw new Error(`Route history not found: ${entry.id}`);
+  const route = demoAddRoute(
+    {
+      family: target.family,
+      destination: target.destination,
+      nextHop: target.nextHop,
+      interfaceIndex: target.interfaceIndex,
+      metric: target.metric,
+      persistent: target.persistent,
+    },
+    false,
+  );
+  target.enabled = true;
+  target.updatedAt = new Date().toISOString();
+  demoLog(
+    "routes.enable",
+    `id=${target.id} dest=${target.destination} if=${target.interfaceIndex} nextHop=${target.nextHop} metric=${target.metric}`,
+    `netroute.cmd routes enable -Id ${target.id}`,
+    [`New-NetRoute -DestinationPrefix ${target.destination} -InterfaceIndex ${target.interfaceIndex} -NextHop ${target.nextHop} -RouteMetric ${target.metric} -PolicyStore ActiveStore`],
+  );
+  return { route, history: clone(demoRouteHistory) };
+}
+
+/** Demo `routes forget`: drops the history record (and the live route while it is enabled). */
+function demoForgetHistory(entry: RouteHistoryEntry): number {
+  const idx = demoRouteHistory.findIndex((h) => h.id === entry.id);
+  if (idx < 0) return 0;
+  const target = demoRouteHistory[idx];
+  let removedRoutes = 0;
+  if (target.enabled) {
+    const route = demoRoutes.find((r) => r.id === routeId(target.destination, target.interfaceIndex, target.nextHop));
+    if (route) removedRoutes += demoDeleteRoute(route, true, false);
+  }
+  demoRouteHistory.splice(idx, 1);
+  demoLog(
+    "routes.forget",
+    `id=${target.id} dest=${target.destination} removedRoutes=${removedRoutes}`,
+    `netroute.cmd routes forget -Id ${target.id}`,
+  );
+  return 1;
 }
 
 function demoApplyRules(): ApplyResult {
@@ -1080,6 +1209,7 @@ async function demoRunCore(args: string[]): Promise<any> {
       const oldIfIndex = Number(values["oldinterfaceindex"] ?? ifIndex);
       const oldRoute = demoRoutes.find((r) => r.destination === oldDestination && r.interfaceIndex === oldIfIndex);
       if (!oldRoute) throw new Error("未找到要更新的路由");
+      demoRemoveHistory(oldRoute.destination, oldRoute.interfaceIndex, oldRoute.nextHop);
       demoDeleteRoute(oldRoute, true, false);
       const route = demoAddRoute({
         family: destination.includes(":") ? "IPv6" : "IPv4",
@@ -1099,6 +1229,27 @@ async function demoRunCore(args: string[]): Promise<any> {
       if (!route) throw new Error("未找到要删除的路由");
       const removed = demoDeleteRoute(route, switches.has("force"));
       return { ok: true, removed, destination };
+    }
+    case "routes.disable": {
+      const nextHop = values["nexthop"] ?? "";
+      const route = demoRoutes.find(
+        (r) => r.destination === destination && r.interfaceIndex === ifIndex && (!nextHop || r.nextHop === nextHop),
+      );
+      if (!route) throw new Error("未找到要停用的路由");
+      const res = demoDisableRoute(route, switches.has("force"));
+      return { ok: true, disabled: true, ...res };
+    }
+    case "routes.enable": {
+      const id = values["id"] ?? "";
+      const entry = demoRouteHistory.find((h) => h.id === id);
+      if (!entry) throw new Error(`Route history not found: ${id}`);
+      return { ok: true, ...demoEnableRoute(entry) };
+    }
+    case "routes.forget": {
+      const id = values["id"] ?? "";
+      const entry = demoRouteHistory.find((h) => h.id === id);
+      const removed = entry ? demoForgetHistory(entry) : 0;
+      return { ok: true, removed, missing: removed === 0, history: clone(demoRouteHistory) };
     }
     case "routes.restore": {
       const res = await restoreSnapshot();
@@ -1180,6 +1331,15 @@ export async function listRoutes(): Promise<RouteEntry[]> {
   return clone(demoRoutes);
 }
 
+/** Routes that were added through NetRoute and can be enabled/disabled at any time. */
+export async function listRouteHistory(): Promise<RouteHistoryEntry[]> {
+  if (isWindows) {
+    const res = await runCore(["-Command", "routes", "-Action", "history"]);
+    return (res.history ?? []) as RouteHistoryEntry[];
+  }
+  return clone(demoRouteHistory);
+}
+
 export async function listRules(): Promise<BindRule[]> {
   if (isWindows) {
     const res = await runCore(["-Command", "rules", "-Action", "list"]);
@@ -1213,6 +1373,41 @@ export async function deleteRoute(route: RouteEntry, force = false): Promise<num
     return Number(res.removed ?? 1);
   }
   return demoDeleteRoute(route, force);
+}
+
+/** Removes the route from the live table but keeps it in history so it can be re-enabled. */
+export async function disableRoute(
+  route: RouteEntry,
+  force = false,
+): Promise<{ destination: string; history: RouteHistoryEntry[] }> {
+  if (isWindows) {
+    const res = await runCore(routeDisableArgs(route, force));
+    return {
+      destination: String(res.destination ?? route.destination),
+      history: (res.history ?? []) as RouteHistoryEntry[],
+    };
+  }
+  return demoDisableRoute(route, force);
+}
+
+/** Re-adds a route stored in history and marks it enabled. */
+export async function enableRoute(
+  entry: RouteHistoryEntry,
+): Promise<{ route: RouteEntry; history: RouteHistoryEntry[] }> {
+  if (isWindows) {
+    const res = await runCore(routeEnableArgs(entry));
+    return { route: res.route as RouteEntry, history: (res.history ?? []) as RouteHistoryEntry[] };
+  }
+  return demoEnableRoute(entry);
+}
+
+/** Forgets a history record; while the entry is enabled its live route is deleted too. */
+export async function forgetRouteHistory(entry: RouteHistoryEntry): Promise<number> {
+  if (isWindows) {
+    const res = await runCore(routeForgetArgs(entry));
+    return Number(res.removed ?? 0);
+  }
+  return demoForgetHistory(entry);
 }
 
 export async function addRule(input: RuleInput): Promise<BindRule> {

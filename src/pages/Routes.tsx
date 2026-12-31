@@ -1,7 +1,7 @@
-import { computed, List, signal, Text, View } from "nsh";
+import { computed, List, Scroll, signal, Text, View } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { Button, IconButton } from "../ui/Button";
-import { Card } from "../ui/Card";
+import { Card, SectionTitle } from "../ui/Card";
 import { Badge } from "../ui/Badge";
 import { Field } from "../ui/Field";
 import { Select } from "../ui/Select";
@@ -13,17 +13,21 @@ import { Empty, Spinner } from "../ui/Empty";
 import { PageHeader } from "../components/TopBar";
 import {
   allAdapters,
+  allRouteHistory,
   allRoutes,
   busyLabel,
   createRoute,
+  disableRouteAction,
   editRoute,
+  enableRouteAction,
+  forgetRouteAction,
   isLoading,
   lockRouteAction,
   removeRoute,
   unlockRouteAction,
 } from "../store";
 import { parseDestination } from "../netmask";
-import type { Family, RouteEntry } from "../types";
+import type { Family, RouteEntry, RouteHistoryEntry } from "../types";
 
 function validRouteDestination(value: string, family: Family): string | null {
   const parsed = parseDestination(value);
@@ -32,9 +36,65 @@ function validRouteDestination(value: string, family: Family): string | null {
   return null;
 }
 
+type RouteSortKey = "default" | "destination" | "interface" | "metric" | "nextHop";
+
+const ROUTE_SORT_OPTIONS: { value: RouteSortKey; title: string }[] = [
+  { value: "default", title: "默认" },
+  { value: "destination", title: "目标网段" },
+  { value: "interface", title: "网卡" },
+  { value: "metric", title: "metric" },
+  { value: "nextHop", title: "下一跳" },
+];
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function compareRoutes(a: RouteEntry, b: RouteEntry, key: RouteSortKey): number {
+  switch (key) {
+    case "destination":
+      return compareText(a.destination, b.destination) || compareText(a.family, b.family);
+    case "interface":
+      return (
+        compareText(a.interfaceAlias, b.interfaceAlias) ||
+        a.interfaceIndex - b.interfaceIndex ||
+        compareText(a.destination, b.destination)
+      );
+    case "metric":
+      return a.metric - b.metric || compareText(a.destination, b.destination);
+    case "nextHop":
+      return compareText(a.nextHop, b.nextHop) || compareText(a.destination, b.destination);
+    default:
+      return 0;
+  }
+}
+
+/** The history entry's live route, or a RouteEntry-shaped stand-in built from the stored record. */
+function historyEntryRoute(entry: RouteHistoryEntry): RouteEntry {
+  const id = `${entry.destination}|${entry.interfaceIndex}|${entry.nextHop}`;
+  return (
+    allRoutes().find((route) => route.id === id) ?? {
+      id,
+      family: entry.family,
+      destination: entry.destination,
+      nextHop: entry.nextHop,
+      interfaceIndex: entry.interfaceIndex,
+      interfaceAlias: entry.interfaceAlias,
+      interfaceGuid: entry.interfaceGuid,
+      metric: entry.metric,
+      protocol: "NetMgmt",
+      persistent: entry.persistent,
+      managed: true,
+      locked: false,
+    }
+  );
+}
+
 export function Routes() {
   const familyFilter = signal<"all" | Family>("all");
   const query = signal("");
+  const sortKey = signal<RouteSortKey>("default");
+  const sortDesc = signal(false);
   const formOpen = signal(false);
   const editing = signal<RouteEntry | null>(null);
   const family = signal<Family>("IPv4");
@@ -48,7 +108,7 @@ export function Routes() {
   const filteredRoutes = computed(() => {
     const familyValue = familyFilter();
     const q = query().trim().toLowerCase();
-    return allRoutes().filter((route) => {
+    const list = allRoutes().filter((route) => {
       if (familyValue !== "all" && route.family !== familyValue) return false;
       if (!q) return true;
       return (
@@ -57,6 +117,10 @@ export function Routes() {
         route.interfaceAlias.toLowerCase().includes(q)
       );
     });
+    const key = sortKey();
+    if (key === "default") return list;
+    const sorted = [...list].sort((a, b) => compareRoutes(a, b, key));
+    return sortDesc() ? sorted.reverse() : sorted;
   });
 
   const interfaceOptions = () =>
@@ -153,6 +217,45 @@ export function Routes() {
     await removeRoute(route, isDefault);
   }
 
+  async function confirmDisable(route: RouteEntry) {
+    const isDefault = route.destination === "0.0.0.0/0" || route.destination === "::/0";
+    const result = await AlertDialog.show({
+      title: isDefault ? "停用默认路由？" : "停用这条路由？",
+      description: isDefault
+        ? `停用默认路由 ${route.destination} 可能导致整机断网。它将从路由表移除，但保留在路由历史，可随时重新启用。确认继续？`
+        : `将从接口 ${route.interfaceAlias} (#${route.interfaceIndex}) 停用 ${route.destination} → ${route.nextHop}，记录保留在路由历史，可随时重新启用。`,
+      actions: [
+        { id: "cancel", label: "取消", role: "cancel" },
+        { id: "disable", label: "停用", role: "destructive" },
+      ],
+    });
+    if (result.action !== "disable") return;
+    await disableRouteAction(route, isDefault);
+  }
+
+  async function toggleHistory(entry: RouteHistoryEntry) {
+    if (entry.enabled) {
+      await confirmDisable(historyEntryRoute(entry));
+      return;
+    }
+    await enableRouteAction(entry);
+  }
+
+  async function confirmForget(entry: RouteHistoryEntry) {
+    const result = await AlertDialog.show({
+      title: "移除这条历史记录？",
+      description: entry.enabled
+        ? `将删除路由 ${entry.destination} → ${entry.nextHop}，并移除它的历史记录。`
+        : `将移除 ${entry.destination} → ${entry.nextHop} 的历史记录（该路由当前已停用）。`,
+      actions: [
+        { id: "cancel", label: "取消", role: "cancel" },
+        { id: "forget", label: "移除", role: "destructive" },
+      ],
+    });
+    if (result.action !== "forget") return;
+    await forgetRouteAction(entry);
+  }
+
   return (
     <View class="flex-1 gap-0">
       <PageHeader
@@ -184,6 +287,24 @@ export function Routes() {
           class="min-w-48 flex-1"
           testID="route-search"
         />
+        <View class="w-36 shrink-0">
+          <Select
+            label="排序方式"
+            value={sortKey()}
+            items={ROUTE_SORT_OPTIONS}
+            onChange={(value) => sortKey.set(value as RouteSortKey)}
+            testID="route-sort"
+          />
+        </View>
+        <Button
+          label={sortDesc() ? "降序" : "升序"}
+          icon={sortDesc() ? "chevronDown" : "chevronUp"}
+          variant="outline"
+          size="sm"
+          disabled={sortKey() === "default"}
+          onPress={() => sortDesc.set(!sortDesc())}
+          testID="route-sort-dir"
+        />
         <Text class="shrink-0 text-xs text-muted-foreground">{filteredRoutes().length} 条</Text>
       </View>
 
@@ -207,6 +328,16 @@ export function Routes() {
               >
                 {(route) => (
                   <View class="flex-row items-center gap-3 border-b border-border px-4 py-3 hover:bg-hover">
+                    <Switch
+                      checked={true}
+                      disabled={route().locked}
+                      onChange={() => void confirmDisable(route())}
+                      label={
+                        route().locked
+                          ? `路由 ${route().destination} 已锁定，先解锁再停用`
+                          : `停用路由 ${route().destination}`
+                      }
+                    />
                     <Badge label={route().family} tone={route().family === "IPv4" ? "primary" : "info"} />
                     <View class="flex-1 gap-1">
                       <View class="flex-row items-center gap-2">
@@ -261,6 +392,68 @@ export function Routes() {
           </If>
         </Card>
       </If>
+
+      <Card padded={false} class="mt-3 shrink-0 overflow-hidden">
+        <View class="flex-row items-center justify-between gap-3 border-b border-border px-4 py-3">
+          <SectionTitle
+            title="路由历史（已添加的路由）"
+            subtitle="通过 NetRoute 添加的路由会保留在这里，停用后随时可以重新启用"
+          />
+          <Text class="shrink-0 text-xs text-muted-foreground">{allRouteHistory().length} 条</Text>
+        </View>
+        <If
+          when={allRouteHistory().length === 0}
+          else={
+            <Scroll class="max-h-56" contentClass="py-1">
+              <Each of={allRouteHistory()} key={(entry) => entry.id}>
+                {(entry) => (
+                  <View class="flex-row items-center gap-3 border-b border-border px-4 py-3 hover:bg-hover">
+                    <Switch
+                      checked={entry().enabled}
+                      onChange={() => void toggleHistory(entry())}
+                      label={
+                        entry().enabled
+                          ? `停用历史路由 ${entry().destination}`
+                          : `启用历史路由 ${entry().destination}`
+                      }
+                    />
+                    <View class="flex-1 gap-1">
+                      <View class="flex-row items-center gap-2">
+                        <Text class="font-mono text-sm font-semibold text-foreground">{entry().destination}</Text>
+                        <Text class="text-xs text-muted-foreground">→</Text>
+                        <Text class="font-mono text-sm text-foreground">{entry().nextHop}</Text>
+                        <Badge
+                          label={entry().enabled ? "已启用" : "已停用"}
+                          tone={entry().enabled ? "success" : "neutral"}
+                        />
+                        <If when={entry().persistent}>
+                          <Badge label="持久化" tone="success" />
+                        </If>
+                      </View>
+                      <Text class="text-xs text-muted-foreground">
+                        {`${entry().interfaceAlias} (#${entry().interfaceIndex}) · metric ${entry().metric} · 创建于 ${entry().createdAt.slice(0, 19).replace("T", " ")}`}
+                      </Text>
+                    </View>
+                    <IconButton
+                      icon="trash"
+                      label={`移除历史路由 ${entry().destination}`}
+                      variant="danger"
+                      onPress={() => void confirmForget(entry())}
+                    />
+                  </View>
+                )}
+              </Each>
+            </Scroll>
+          }
+        >
+          <View class="items-center gap-1 px-4 py-6">
+            <Text class="text-sm font-semibold text-foreground">还没有路由历史</Text>
+            <Text class="text-xs text-muted-foreground">
+              通过「新增路由」添加的路由会记录在这里，停用后也可以随时重新启用。
+            </Text>
+          </View>
+        </If>
+      </Card>
 
       <Dialog
         open={formOpen()}

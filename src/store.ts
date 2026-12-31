@@ -16,6 +16,7 @@ import type {
   LockedRoute,
   NettestResult,
   RouteEntry,
+  RouteHistoryEntry,
   RouteInput,
   RuleConflict,
   RuleInput,
@@ -34,6 +35,7 @@ export interface ToastMessage {
 const page = signal<PageId>("dashboard");
 const adapters = signal<Adapter[]>([]);
 const routes = signal<RouteEntry[]>([]);
+const routeHistory = signal<RouteHistoryEntry[]>([]);
 const rules = signal<BindRule[]>([]);
 const report = signal<DoctorReport | null>(null);
 const loading = signal(true);
@@ -72,6 +74,7 @@ async function systemNotify(title: string, body: string, id: string): Promise<vo
 export const currentPage = () => page();
 export const allAdapters = () => adapters();
 export const allRoutes = () => routes();
+export const allRouteHistory = () => routeHistory();
 export const allRules = () => rules();
 export const doctorReport = () => report();
 export const isLoading = () => loading();
@@ -216,9 +219,10 @@ async function refreshLockState(): Promise<void> {
 }
 
 async function loadCore(): Promise<void> {
-  const [nextAdapters, nextRoutes, nextRules, nextReport, nextLocked, nextAudit] = await Promise.all([
+  const [nextAdapters, nextRoutes, nextHistory, nextRules, nextReport, nextLocked, nextAudit] = await Promise.all([
     api.listAdapters(),
     api.listRoutes(),
+    api.listRouteHistory(),
     api.listRules(),
     api.diagnose(),
     api.listLocked(),
@@ -227,6 +231,7 @@ async function loadCore(): Promise<void> {
   batch(() => {
     adapters.set(nextAdapters);
     routes.set(nextRoutes);
+    routeHistory.set(nextHistory);
     rules.set(nextRules);
     report.set(nextReport);
     lockedRoutes.set(nextLocked.locked);
@@ -287,6 +292,18 @@ async function applyElevatedResult(op: CoreOp, result: any): Promise<void> {
       case "route.delete":
         await loadCore();
         notify("success", `已删除路由 ${result.destination ?? ""}`);
+        break;
+      case "route.disable":
+        await loadCore();
+        notify("success", `已停用路由 ${result.destination ?? ""}（已保留在路由历史）`);
+        break;
+      case "route.enable":
+        await loadCore();
+        notify("success", `已启用路由 ${result.route?.destination ?? ""}`);
+        break;
+      case "route.forget":
+        await loadCore();
+        notify("success", "已移除路由历史记录");
         break;
       case "adapter.metric":
         await loadCore();
@@ -431,6 +448,51 @@ export async function removeRoute(route: RouteEntry, force = false): Promise<boo
     },
   );
   if (ok) notify("success", `已删除路由 ${route.destination}`);
+  return ok === true;
+}
+
+/** Removes the route from the live table but keeps it in 路由历史 so it can be re-enabled. */
+export async function disableRouteAction(route: RouteEntry, force = false): Promise<boolean> {
+  const ok = await withElevatable(
+    "正在停用路由…",
+    { key: "route.disable", label: `停用路由 ${route.destination}`, args: api.routeDisableArgs(route, force) },
+    async () => {
+      await api.disableRoute(route, force);
+      await loadCore();
+      return true;
+    },
+  );
+  if (ok) notify("success", `已停用路由 ${route.destination}（已保留在路由历史）`);
+  return ok === true;
+}
+
+/** Re-adds a route stored in 路由历史. */
+export async function enableRouteAction(entry: RouteHistoryEntry): Promise<boolean> {
+  const ok = await withElevatable(
+    "正在启用路由…",
+    { key: "route.enable", label: `启用路由 ${entry.destination}`, args: api.routeEnableArgs(entry) },
+    async () => {
+      await api.enableRoute(entry);
+      await loadCore();
+      return true;
+    },
+  );
+  if (ok) notify("success", `已启用路由 ${entry.destination}`);
+  return ok === true;
+}
+
+/** Forgets a 路由历史 record; while the entry is enabled its live route is deleted too. */
+export async function forgetRouteAction(entry: RouteHistoryEntry): Promise<boolean> {
+  const ok = await withElevatable(
+    "正在移除历史记录…",
+    { key: "route.forget", label: `移除历史路由 ${entry.destination}`, args: api.routeForgetArgs(entry) },
+    async () => {
+      await api.forgetRouteHistory(entry);
+      await loadCore();
+      return true;
+    },
+  );
+  if (ok) notify("success", `已移除历史路由 ${entry.destination}`);
   return ok === true;
 }
 

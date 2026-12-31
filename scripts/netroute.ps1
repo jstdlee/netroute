@@ -11,6 +11,9 @@
   .\netroute.ps1 -Command adapters -Json
   .\netroute.ps1 -Command routes -Action list -Json
   .\netroute.ps1 -Command routes -Action add -Destination 10.20.0.0/16 -InterfaceIndex 7 -NextHop 10.0.0.1 -Metric 15 -Persistent 1 -Json
+  .\netroute.ps1 -Command routes -Action disable -Destination 10.20.0.0/16 -InterfaceIndex 7 -NextHop 10.0.0.1 -Json
+  .\netroute.ps1 -Command routes -Action enable -Id r5d6e7f8 -Json
+  .\netroute.ps1 -Command routes -Action history -Json
   .\netroute.ps1 -Command rules -Action add -Name "OpenAI via Tailscale" -MatchType domain -Match api.openai.com -InterfaceIndex 23 -Json
   .\netroute.ps1 -Command rules -Action update -Id r5d6e7f8 -Name "OpenAI via Tailscale" -MatchType domain -Match api.openai.com -InterfaceIndex 23 -Json
   .\netroute.ps1 -Command rules -Action test -Target api.openai.com -Json
@@ -86,6 +89,7 @@ function New-State {
     rules         = @()
     managedRoutes = @()
     lockedRoutes  = @()
+    routeHistory  = @()
     lockStatus    = $null
     updatedAt     = (Get-Date).ToString("o")
   }
@@ -101,6 +105,7 @@ function Read-State {
     if ($null -eq $obj.rules) { $obj | Add-Member -NotePropertyName rules -NotePropertyValue @() -Force }
     if ($null -eq $obj.managedRoutes) { $obj | Add-Member -NotePropertyName managedRoutes -NotePropertyValue @() -Force }
     if ($null -eq $obj.lockedRoutes) { $obj | Add-Member -NotePropertyName lockedRoutes -NotePropertyValue @() -Force }
+    if ($null -eq $obj.routeHistory) { $obj | Add-Member -NotePropertyName routeHistory -NotePropertyValue @() -Force }
     if ($null -eq $obj.lockStatus) { $obj | Add-Member -NotePropertyName lockStatus -NotePropertyValue $null -Force }
     return $obj
   } catch {
@@ -419,6 +424,59 @@ function Get-ManagedKey([string]$destination, [int]$ifIndex, [string]$nextHop) {
   return "$destination|$ifIndex|$nextHop"
 }
 
+# ---------- route history ----------
+# Routes added through NetRoute are remembered (keyed by dest|ifIndex|nextHop) so they can
+# be disabled (removed from the live table) and re-enabled at any time.
+function Upsert-RouteHistory($state, [string]$dest, [int]$ifIndex, [string]$nextHop, [int]$metric, [bool]$persistent, [bool]$enabled) {
+  $dest = Validate-Cidr $dest
+  $nextHop = Normalize-NextHop $nextHop (Get-Family $dest)
+  $key = Get-ManagedKey $dest $ifIndex $nextHop
+  $history = @($state.routeHistory)
+  $entry = $null
+  foreach ($h in $history) {
+    if (-not $h) { continue }
+    if ((Get-ManagedKey ([string]$h.destination) ([int]$h.interfaceIndex) ([string]$h.nextHop)) -eq $key) { $entry = $h; break }
+  }
+  $now = (Get-Date).ToString("o")
+  if ($entry) {
+    $entry.metric = $metric
+    $entry.persistent = $persistent
+    $entry.enabled = $enabled
+    $entry.updatedAt = $now
+  } else {
+    $entry = [pscustomobject]@{
+      id             = [guid]::NewGuid().ToString("N").Substring(0, 8)
+      family         = (Get-Family $dest)
+      destination    = $dest
+      nextHop        = $nextHop
+      interfaceIndex = $ifIndex
+      interfaceAlias = (Get-AdapterAlias $ifIndex)
+      interfaceGuid  = (Get-AdapterGuid $ifIndex)
+      metric         = $metric
+      persistent     = $persistent
+      enabled        = $enabled
+      createdAt      = $now
+      updatedAt      = $now
+    }
+    $state.routeHistory = @($history) + $entry
+  }
+}
+
+function Remove-RouteHistory($state, [string]$dest, [int]$ifIndex, [string]$nextHop) {
+  if ([string]::IsNullOrWhiteSpace($dest)) { return }
+  $dest = Validate-Cidr $dest
+  $nh = ""
+  if (-not [string]::IsNullOrWhiteSpace($nextHop)) { $nh = Normalize-NextHop $nextHop (Get-Family $dest) }
+  $kept = @()
+  foreach ($h in @($state.routeHistory)) {
+    if (-not $h) { continue }
+    $same = ([string]$h.destination -eq $dest -and [int]$h.interfaceIndex -eq $ifIndex)
+    if ($same -and $nh -ne "") { $same = ([string]$h.nextHop -eq $nh) }
+    if (-not $same) { $kept += $h }
+  }
+  $state.routeHistory = @($kept)
+}
+
 function Get-RouteList($state) {
   $managed = @{}
   foreach ($m in @($state.managedRoutes)) {
@@ -715,6 +773,7 @@ function Cmd-Routes {
       if (-not [string]::IsNullOrWhiteSpace($Metric)) { if (-not [int]::TryParse($Metric, [ref]$routeMetric)) { Fail "Invalid metric: $Metric" } }
       $isPersistent = ($Persistent -eq "1" -or $Persistent -eq "true" -or $Persistent -eq "True")
       $route = Add-RouteInternal $Destination $ifIndex $NextHop $routeMetric $isPersistent $state
+      Upsert-RouteHistory $state ([string]$route.destination) $ifIndex ([string]$route.nextHop) $routeMetric $isPersistent $true
       Write-State $state
       Write-Audit "routes.add" "dest=$($route.destination) if=$ifIndex nextHop=$($route.nextHop) metric=$routeMetric persistent=$isPersistent" "netroute.cmd routes add -Destination $($route.destination) -InterfaceIndex $ifIndex -NextHop $($route.nextHop) -Metric $routeMetric -Persistent $(if ($isPersistent) { 1 } else { 0 })"
       Emit @{ ok = $true; route = $route }
@@ -731,6 +790,7 @@ function Cmd-Routes {
       } catch {
         Fail $_.Exception.Message
       }
+      Remove-RouteHistory $state $Destination $ifIndex $NextHop
       Write-State $state
       Write-Audit "routes.delete" "dest=$Destination if=$ifIndex nextHop=$NextHop removed=$removed" "netroute.cmd routes delete -Destination $(Format-CliArg $Destination) -InterfaceIndex $ifIndex -NextHop $(Format-CliArg $NextHop) -Persistent $(if ($isPersistent) { 1 } else { 0 })$(if ($Force) { ' -Force' } else { '' })"
       Emit @{ ok = $true; removed = $removed; destination = $Destination }
@@ -766,9 +826,95 @@ function Cmd-Routes {
         try { [void](Add-RouteInternal $oldDest $oldIf $oldNh $oldMetric $oldPersistent $state) } catch {}
         Fail "Update failed, previous route restored: $($_.Exception.Message)"
       }
+      Remove-RouteHistory $state $oldDest $oldIf $oldNh
+      Upsert-RouteHistory $state ([string]$route.destination) $ifIndex ([string]$route.nextHop) $routeMetric $isPersistent $true
       Write-State $state
       Write-Audit "routes.update" "old=$oldDest->$Destination if=$ifIndex nextHop=$NextHop metric=$routeMetric" "netroute.cmd routes update -OldDestination $oldDest -OldInterfaceIndex $oldIf -OldNextHop $(Format-CliArg $oldNh) -Destination $(Format-CliArg $Destination) -InterfaceIndex $ifIndex -NextHop $(Format-CliArg $NextHop) -Metric $routeMetric -Persistent $(if ($isPersistent) { 1 } else { 0 })"
       Emit @{ ok = $true; route = $route }
+      return
+    }
+    "disable" {
+      Require-Admin
+      if ([string]::IsNullOrWhiteSpace($InterfaceIndex)) { Fail "-InterfaceIndex is required." }
+      $ifIndex = 0
+      if (-not [int]::TryParse($InterfaceIndex, [ref]$ifIndex)) { Fail "Invalid interface index: $InterfaceIndex" }
+      $dest = Validate-Cidr $Destination
+      $family = Get-Family $dest
+      $nh = Normalize-NextHop $NextHop $family
+      $key = Get-ManagedKey $dest $ifIndex $nh
+      $entry = $null
+      foreach ($h in @($state.routeHistory)) {
+        if (-not $h) { continue }
+        if ((Get-ManagedKey ([string]$h.destination) ([int]$h.interfaceIndex) ([string]$h.nextHop)) -eq $key) { $entry = $h; break }
+      }
+      $routeMetric = 25
+      if ($entry) { $routeMetric = [int]$entry.metric }
+      $isPersistent = $false
+      if ($entry) { $isPersistent = [bool]$entry.persistent }
+      if ($script:BoundParams.ContainsKey("Persistent")) {
+        $isPersistent = ($Persistent -eq "1" -or $Persistent -eq "true" -or $Persistent -eq "True")
+      }
+      try {
+        $live = Get-NetRoute -DestinationPrefix $dest -InterfaceIndex $ifIndex -AddressFamily $family -ErrorAction SilentlyContinue |
+          Where-Object { [string]$_.NextHop -eq $nh } | Sort-Object RouteMetric | Select-Object -First 1
+        if ($live) { $routeMetric = [int]$live.RouteMetric }
+      } catch {}
+      try {
+        [void](Remove-RouteInternal $dest $ifIndex $nh $isPersistent $state $Force)
+      } catch {
+        Fail $_.Exception.Message
+      }
+      # The route leaves the live table but stays in history so it can be re-enabled later.
+      Upsert-RouteHistory $state $dest $ifIndex $nh $routeMetric $isPersistent $false
+      Write-State $state
+      Write-Audit "routes.disable" "dest=$dest if=$ifIndex nextHop=$nh metric=$routeMetric persistent=$isPersistent" "netroute.cmd routes disable -Destination $dest -InterfaceIndex $ifIndex -NextHop $nh -Persistent $(if ($isPersistent) { 1 } else { 0 })$(if ($Force) { ' -Force' } else { '' })"
+      Emit @{ ok = $true; disabled = $true; destination = $dest; history = @($state.routeHistory) }
+      return
+    }
+    "enable" {
+      Require-Admin
+      if ([string]::IsNullOrWhiteSpace($Id)) { Fail "-Id is required." }
+      $historyId = $Id.Trim()
+      $entry = @($state.routeHistory) | Where-Object { $_ -and [string]$_.id -eq $historyId } | Select-Object -First 1
+      if (-not $entry) { Fail "Route history not found: $historyId" }
+      $dest = [string]$entry.destination
+      $ifIndex = [int]$entry.interfaceIndex
+      $nh = [string]$entry.nextHop
+      $routeMetric = [int]$entry.metric
+      $isPersistent = [bool]$entry.persistent
+      try {
+        $route = Add-RouteInternal $dest $ifIndex $nh $routeMetric $isPersistent $state
+      } catch {
+        Fail "Failed to re-enable route ${dest}: $($_.Exception.Message)"
+      }
+      Upsert-RouteHistory $state $dest $ifIndex $nh $routeMetric $isPersistent $true
+      Write-State $state
+      Write-Audit "routes.enable" "id=$historyId dest=$dest if=$ifIndex nextHop=$nh metric=$routeMetric" "netroute.cmd routes enable -Id $historyId"
+      Emit @{ ok = $true; route = $route; history = @($state.routeHistory) }
+      return
+    }
+    "forget" {
+      if ([string]::IsNullOrWhiteSpace($Id)) { Fail "-Id is required." }
+      $historyId = $Id.Trim()
+      $entry = @($state.routeHistory) | Where-Object { $_ -and [string]$_.id -eq $historyId } | Select-Object -First 1
+      if (-not $entry) { Emit @{ ok = $true; removed = 0; missing = $true; removedRoutes = 0; history = @($state.routeHistory) }; return }
+      $removedRoutes = 0
+      if ([bool]$entry.enabled) {
+        Require-Admin
+        try {
+          $removedRoutes = Remove-RouteInternal ([string]$entry.destination) ([int]$entry.interfaceIndex) ([string]$entry.nextHop) ([bool]$entry.persistent) $state $true
+        } catch {
+          Fail $_.Exception.Message
+        }
+      }
+      $state.routeHistory = @($state.routeHistory | Where-Object { $_ -and [string]$_.id -ne $historyId })
+      Write-State $state
+      Write-Audit "routes.forget" "id=$historyId dest=$($entry.destination) removedRoutes=$removedRoutes" "netroute.cmd routes forget -Id $historyId"
+      Emit @{ ok = $true; removed = 1; missing = $false; removedRoutes = $removedRoutes; history = @($state.routeHistory) }
+      return
+    }
+    "history" {
+      Emit @{ ok = $true; history = @($state.routeHistory) }
       return
     }
     "snapshot" {
@@ -872,7 +1018,7 @@ function Cmd-Routes {
       Emit @{ ok = $true; rules = @($state.rules).Count }
       return
     }
-    default { Fail "Unknown routes action '$Action'. Use list|add|delete|update|snapshot|restore|export|import." }
+    default { Fail "Unknown routes action '$Action'. Use list|add|delete|update|disable|enable|forget|history|snapshot|restore|export|import." }
   }
 }
 
