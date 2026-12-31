@@ -1,8 +1,7 @@
 import { batch, Notifications, setColorScheme, signal } from "nsh";
 import { promptForUpdate } from "nsh/updater";
-import process from "process";
 import * as api from "./api";
-import type { PendingAction } from "./api";
+import type { CoreOp } from "./api";
 import { detectRuleConflicts } from "./conflicts";
 import type {
   Adapter,
@@ -20,6 +19,7 @@ import type {
   RouteInput,
   RuleConflict,
   RuleInput,
+  RuleTestResult,
 } from "./types";
 
 export type PageId = "dashboard" | "adapters" | "routes" | "rules" | "diagnose";
@@ -47,7 +47,8 @@ const audit = signal<AuditEntry[]>([]);
 const nettestResult = signal<NettestResult | null>(null);
 const lastApplyDiff = signal<ApplyDiff[]>([]);
 const lastExportPath = signal<string | null>(null);
-const elevationRequest = signal<PendingAction | null>(null);
+const elevationRequest = signal<CoreOp | null>(null);
+const ruleTest = signal<RuleTestResult | null>(null);
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let watchHandle: api.LockWatcherHandle | null = null;
@@ -88,6 +89,7 @@ export const currentNettest = () => nettestResult();
 export const applyDiff = () => lastApplyDiff();
 export const exportedPath = () => lastExportPath();
 export const currentElevation = () => elevationRequest();
+export const ruleTestResult = () => ruleTest();
 
 export function go(next: PageId) {
   page.set(next);
@@ -220,7 +222,7 @@ async function loadCore(): Promise<void> {
     api.listRules(),
     api.diagnose(),
     api.listLocked(),
-    api.listAudit(10),
+    api.listAudit(50),
   ]);
   batch(() => {
     adapters.set(nextAdapters);
@@ -245,116 +247,114 @@ export async function refreshAll(): Promise<void> {
   }
 }
 
-/** App startup: load data, then replay an action saved before an elevated relaunch. */
+/** App startup: load everything from the core (no pending-action replay any more). */
 export async function bootstrap(): Promise<void> {
   await refreshAll();
-  if (!api.isWindows) return;
-  const pending = await api.takePendingAction();
-  if (pending) await executePendingAction(pending);
 }
 
 export function cancelElevation(): void {
   elevationRequest.set(null);
 }
 
+/**
+ * Runs the one operation the user asked to elevate. The elevated child writes its JSON
+ * result to a file, which is applied here exactly like a normal (non-elevated) result.
+ */
 export async function confirmElevation(): Promise<void> {
-  const pending = elevationRequest();
-  if (!pending) return;
+  const op = elevationRequest();
+  if (!op) return;
   elevationRequest.set(null);
-  const outcome = await withBusy("正在请求管理员权限…", async () => api.relaunchElevated(pending));
-  if (!outcome) return;
-  if (outcome === "demo") {
-    await executePendingAction(pending);
-  } else {
-    process.exit(0);
-  }
+  const result = await withBusy("等待管理员授权…", async () => api.runCoreElevated(op.args));
+  if (!result) return;
+  await applyElevatedResult(op, result);
 }
 
-async function executePendingAction(pending: PendingAction): Promise<void> {
-  const p = pending.payload ?? {};
+function ruleUpdatedToast(name: string): string {
+  return `已更新规则 ${name}（已清除其托管路由，请重新点「应用规则」）`;
+}
+
+async function applyElevatedResult(op: CoreOp, result: any): Promise<void> {
   try {
-    switch (pending.key) {
-      case "route.add": {
-        await api.addRoute(p as RouteInput);
+    switch (op.key) {
+      case "route.add":
         await loadCore();
-        notify("success", `已添加路由 ${p.destination}`);
+        notify("success", `已添加路由 ${result.route?.destination ?? ""}`);
         break;
-      }
-      case "route.update": {
-        await api.updateRoute(p.oldRoute, p.input);
+      case "route.update":
         await loadCore();
-        notify("success", `已更新路由 ${p.input.destination}`);
+        notify("success", `已更新路由 ${result.route?.destination ?? ""}`);
         break;
-      }
-      case "route.delete": {
-        await api.deleteRoute(p.route, Boolean(p.force));
+      case "route.delete":
         await loadCore();
-        notify("success", `已删除路由 ${p.route.destination}`);
+        notify("success", `已删除路由 ${result.destination ?? ""}`);
         break;
-      }
-      case "adapter.metric": {
-        await api.setAdapterMetric(p.interfaceIndex, p.metric, p.family);
+      case "adapter.metric":
         await loadCore();
-        notify("success", p.metric === null ? "已恢复自动跃点数" : `接口跃点数已设为 ${p.metric}（${p.family}）`);
+        notify(
+          "success",
+          result.updated?.automatic
+            ? "已恢复自动跃点数"
+            : `接口跃点数已设为 ${result.updated?.metric}（${result.updated?.family ?? (result.updated?.families ?? []).join("/")}）`,
+        );
         break;
-      }
-      case "adapter.dns": {
-        await api.setAdapterDns(p.interfaceIndex, p.dns, p.suffix);
+      case "adapter.dns":
         await loadCore();
-        notify("success", `已更新 #${p.interfaceIndex} 的 DNS 与后缀`);
+        notify("success", `已更新 #${result.updated?.interfaceIndex} 的 DNS 与后缀`);
         break;
-      }
       case "rules.apply": {
-        const res = await api.applyRules();
-        lastApplyDiff.set(res.diff ?? []);
+        lastApplyDiff.set(result.diff ?? []);
         await loadCore();
-        if (!res.success) notify("error", `应用失败，已整体回滚（${res.errors.length} 条错误）`);
-        else notify("success", `已应用 ${res.applied.length} 条路由绑定`);
+        if (result.success === false) notify("error", `应用失败，已整体回滚（${(result.errors ?? []).length} 条错误）`);
+        else notify("success", `已应用 ${(result.applied ?? []).length} 条路由绑定`);
         break;
       }
       case "rules.refresh": {
-        const res = await api.refreshDomainRules();
         await loadCore();
-        if (res.changed.length > 0) notify("success", `已刷新 ${res.changed.length} 条域名规则`);
-        else notify("info", "域名解析未变化");
+        const changed = (result.changed ?? []).length;
+        const failed = (result.errors ?? []).length;
+        if (failed > 0) notify("error", `域名刷新完成，但有 ${failed} 条失败`);
+        else if (changed === 0) notify("info", "域名解析未变化");
+        else notify("success", `已刷新 ${changed} 条域名规则`);
         break;
       }
-      case "rules.clear": {
-        const count = await api.clearAppliedRules();
+      case "rules.clear":
         await loadCore();
-        notify("success", `已清除 ${count} 条由规则创建的路由`);
+        notify("success", `已清除 ${result.removedRoutes ?? 0} 条由规则创建的路由`);
         break;
-      }
-      case "lock.add": {
-        await api.lockRoute(p.route);
+      case "rules.update":
+        await loadCore();
+        notify("success", ruleUpdatedToast(result.rule?.name ?? ""));
+        break;
+      case "rules.delete":
+        await loadCore();
+        if (result.missing) notify("info", "规则已不存在");
+        else notify("success", "已删除规则及其托管路由");
+        break;
+      case "lock.add":
         await refreshLockState();
         await loadCore();
-        notify("success", `已锁定 ${p.route.destination}${api.isWindows ? "，后台守护已启动" : ""}`);
+        notify("success", `已锁定 ${result.entry?.destination ?? ""}${api.isWindows ? "，后台守护已启动" : ""}`);
         syncLockWatcher();
         break;
-      }
-      case "lock.remove": {
-        await api.unlockRoute(p.route);
+      case "lock.remove":
         await refreshLockState();
         await loadCore();
-        notify("success", `已解锁 ${p.route.destination}`);
+        notify("success", `已解锁 ${result.destination ?? ""}`);
         break;
-      }
       case "lock.reconcile": {
-        const res = await api.reconcileLocks();
         await refreshLockState();
         await loadCore();
-        notify(res.ok ? "success" : "error", res.message);
+        const res = result.result ?? {};
+        notify(res.ok === false ? "error" : "success", String(res.message ?? "全部锁定路由正常"));
         break;
       }
-      case "snapshot.restore": {
-        const res = await api.restoreSnapshot();
+      case "snapshot.restore":
         await loadCore();
-        notify("success", `快照已恢复：补回 ${res.addedRoutes} 条路由，${res.rules} 条规则`);
+        notify("success", `快照已恢复：补回 ${result.addedRoutes ?? 0} 条路由，${result.rules ?? 0} 条规则`);
         break;
-      }
       default:
-        notify("error", `未知的待执行操作：${pending.key}`);
+        await loadCore();
+        notify("success", op.label);
     }
   } catch (error) {
     notify("error", messageOf(error));
@@ -375,14 +375,14 @@ async function withBusy<T>(label: string, action: () => Promise<T>): Promise<T |
 }
 
 /** Like withBusy, but an ADMIN_REQUIRED error opens the elevation dialog instead of a toast. */
-async function withElevatable<T>(label: string, pending: PendingAction, action: () => Promise<T>): Promise<T | null> {
+async function withElevatable<T>(label: string, op: CoreOp, action: () => Promise<T>): Promise<T | null> {
   if (busy()) return null;
   busy.set(label);
   try {
     return await action();
   } catch (error) {
     if (api.isAdminRequiredError(error)) {
-      elevationRequest.set(pending);
+      elevationRequest.set(op);
       return null;
     }
     notify("error", messageOf(error));
@@ -395,7 +395,7 @@ async function withElevatable<T>(label: string, pending: PendingAction, action: 
 export async function createRoute(input: RouteInput): Promise<boolean> {
   const ok = await withElevatable(
     "正在添加路由…",
-    { key: "route.add", label: `添加路由 ${input.destination}`, payload: input },
+    { key: "route.add", label: `添加路由 ${input.destination}`, args: api.routeAddArgs(input) },
     async () => {
       await api.addRoute(input);
       await loadCore();
@@ -409,7 +409,7 @@ export async function createRoute(input: RouteInput): Promise<boolean> {
 export async function editRoute(oldRoute: RouteEntry, input: RouteInput): Promise<boolean> {
   const ok = await withElevatable(
     "正在更新路由…",
-    { key: "route.update", label: `更新路由 ${input.destination}`, payload: { oldRoute, input } },
+    { key: "route.update", label: `更新路由 ${input.destination}`, args: api.routeUpdateArgs(oldRoute, input) },
     async () => {
       await api.updateRoute(oldRoute, input);
       await loadCore();
@@ -423,7 +423,7 @@ export async function editRoute(oldRoute: RouteEntry, input: RouteInput): Promis
 export async function removeRoute(route: RouteEntry, force = false): Promise<boolean> {
   const ok = await withElevatable(
     "正在删除路由…",
-    { key: "route.delete", label: `删除路由 ${route.destination}`, payload: { route, force } },
+    { key: "route.delete", label: `删除路由 ${route.destination}`, args: api.routeDeleteArgs(route, force) },
     async () => {
       await api.deleteRoute(route, force);
       await loadCore();
@@ -444,14 +444,41 @@ export async function createRule(input: RuleInput): Promise<boolean> {
   return ok === true;
 }
 
+export async function updateRuleAction(id: string, input: RuleInput): Promise<boolean> {
+  const ok = await withElevatable(
+    "正在更新规则…",
+    { key: "rules.update", label: `更新规则 ${input.match}`, args: api.rulesUpdateArgs(id, input) },
+    async () => {
+      await api.updateRule(id, input);
+      await loadCore();
+      return true;
+    },
+  );
+  if (ok) notify("success", ruleUpdatedToast(input.name.trim() || input.match.trim()));
+  return ok === true;
+}
+
 export async function removeRule(id: string): Promise<boolean> {
-  const ok = await withBusy("正在删除规则…", async () => {
-    const removed = await api.deleteRule(id);
-    await loadCore();
-    return removed;
-  });
-  if (ok !== null) notify("success", "已删除规则及其托管路由");
-  return ok !== null;
+  // Always reload, even when the core reported an error: otherwise a rule that is already
+  // gone (deleted elsewhere, or clobbered by another writer) stays on screen.
+  const removed = await withElevatable(
+    "正在删除规则…",
+    { key: "rules.delete", label: "删除绑定规则", args: api.rulesDeleteArgs(id) },
+    async () => {
+      try {
+        return await api.deleteRule(id);
+      } finally {
+        await loadCore();
+      }
+    },
+  );
+  if (removed === null) return false;
+  if (rules().some((rule) => rule.id === id)) {
+    notify("error", "删除规则失败：规则仍然存在，请重试");
+    return false;
+  }
+  notify("success", "已删除规则及其托管路由");
+  return true;
 }
 
 export async function toggleRuleById(id: string): Promise<void> {
@@ -463,7 +490,10 @@ export async function toggleRuleById(id: string): Promise<void> {
 }
 
 export async function applyAllRules(): Promise<ApplyResult | null> {
-  const result = await withElevatable("正在应用规则…", { key: "rules.apply", label: "应用绑定规则" }, async () => {
+  const result = await withElevatable(
+    "正在应用规则…",
+    { key: "rules.apply", label: "应用绑定规则", args: api.rulesApplyArgs() },
+    async () => {
     const res = await api.applyRules();
     lastApplyDiff.set(res.diff ?? []);
     await loadCore();
@@ -494,7 +524,7 @@ export async function reorderRuleAction(id: string, direction: "up" | "down"): P
 export async function refreshDomainRulesAction(): Promise<void> {
   const result = await withElevatable(
     "正在刷新域名解析…",
-    { key: "rules.refresh", label: "刷新域名规则" },
+    { key: "rules.refresh", label: "刷新域名规则", args: api.rulesRefreshArgs() },
     async () => {
       const res = await api.refreshDomainRules();
       await loadCore();
@@ -511,7 +541,7 @@ export async function refreshDomainRulesAction(): Promise<void> {
 export async function setAdapterDnsAction(interfaceIndex: number, dns: string[], suffix: string): Promise<boolean> {
   const ok = await withElevatable(
     "正在设置 DNS…",
-    { key: "adapter.dns", label: `设置 #${interfaceIndex} 的 DNS 与后缀`, payload: { interfaceIndex, dns, suffix } },
+    { key: "adapter.dns", label: `设置 #${interfaceIndex} 的 DNS 与后缀`, args: api.adapterDnsArgs(interfaceIndex, dns, suffix) },
     async () => {
       await api.setAdapterDns(interfaceIndex, dns, suffix);
       await loadCore();
@@ -538,12 +568,24 @@ export async function runNettest(kind: NettestResult["kind"], target: string, po
   }
 }
 
+/** Read-only rule test: resolves the target and shows which rule/route would win. */
+export async function runRuleTest(target: string): Promise<void> {
+  const value = target.trim();
+  if (!value) return;
+  const res = await withBusy("正在测试规则…", async () => api.testRuleTarget(value));
+  if (res) ruleTest.set(res);
+}
+
 export async function clearRules(): Promise<void> {
-  const removed = await withElevatable("正在清除托管路由…", { key: "rules.clear", label: "清除规则托管路由" }, async () => {
-    const count = await api.clearAppliedRules();
-    await loadCore();
-    return count;
-  });
+  const removed = await withElevatable(
+    "正在清除托管路由…",
+    { key: "rules.clear", label: "清除规则托管路由", args: api.rulesClearArgs() },
+    async () => {
+      const count = await api.clearAppliedRules();
+      await loadCore();
+      return count;
+    },
+  );
   if (removed !== null) notify("success", `已清除 ${removed} 条由规则创建的路由`);
 }
 
@@ -561,11 +603,15 @@ export async function saveSnapshotNow(): Promise<void> {
 }
 
 export async function restoreSnapshotNow(): Promise<void> {
-  const res = await withElevatable("正在恢复快照…", { key: "snapshot.restore", label: "恢复最新快照" }, async () => {
-    const result = await api.restoreSnapshot();
-    await loadCore();
-    return result;
-  });
+  const res = await withElevatable(
+    "正在恢复快照…",
+    { key: "snapshot.restore", label: "恢复最新快照", args: api.snapshotRestoreArgs() },
+    async () => {
+      const result = await api.restoreSnapshot();
+      await loadCore();
+      return result;
+    },
+  );
   if (res) notify("success", `快照已恢复：补回 ${res.addedRoutes} 条路由，${res.rules} 条规则`);
 }
 
@@ -576,7 +622,7 @@ export async function setAdapterMetricAction(
 ): Promise<boolean> {
   const ok = await withElevatable(
     "正在设置接口跃点数…",
-    { key: "adapter.metric", label: `设置 #${interfaceIndex} 的接口跃点数`, payload: { interfaceIndex, metric, family } },
+    { key: "adapter.metric", label: `设置 #${interfaceIndex} 的接口跃点数`, args: api.adapterMetricArgs(interfaceIndex, metric, family) },
     async () => {
       await api.setAdapterMetric(interfaceIndex, metric, family);
       await loadCore();
@@ -592,7 +638,7 @@ export async function setAdapterMetricAction(
 export async function lockRouteAction(route: RouteEntry): Promise<boolean> {
   const ok = await withElevatable(
     "正在锁定路由…",
-    { key: "lock.add", label: `锁定路由 ${route.destination}`, payload: { route } },
+    { key: "lock.add", label: `锁定路由 ${route.destination}`, args: api.lockAddArgs(route) },
     async () => {
       await api.lockRoute(route);
       await refreshLockState();
@@ -610,7 +656,7 @@ export async function lockRouteAction(route: RouteEntry): Promise<boolean> {
 export async function unlockRouteAction(route: RouteEntry): Promise<boolean> {
   const ok = await withElevatable(
     "正在解锁路由…",
-    { key: "lock.remove", label: `解锁路由 ${route.destination}`, payload: { route } },
+    { key: "lock.remove", label: `解锁路由 ${route.destination}`, args: api.lockRemoveArgs(route) },
     async () => {
       await api.unlockRoute(route);
       await refreshLockState();
@@ -623,12 +669,16 @@ export async function unlockRouteAction(route: RouteEntry): Promise<boolean> {
 }
 
 export async function reconcileNow(): Promise<void> {
-  const result = await withElevatable("正在重新锁定路由…", { key: "lock.reconcile", label: "立即重新锁定路由" }, async () => {
-    const res = await api.reconcileLocks();
-    await refreshLockState();
-    await loadCore();
-    return res;
-  });
+  const result = await withElevatable(
+    "正在重新锁定路由…",
+    { key: "lock.reconcile", label: "立即重新锁定路由", args: api.lockReconcileArgs() },
+    async () => {
+      const res = await api.reconcileLocks();
+      await refreshLockState();
+      await loadCore();
+      return res;
+    },
+  );
   if (result) {
     if (!result.ok) {
       notify("error", result.message);

@@ -1,5 +1,30 @@
 import { expect, open, test } from "nsh/test";
-import { runPowerShell } from "./src/api";
+import {
+  adapterDnsArgs,
+  adapterMetricArgs,
+  buildElevateHelperScript,
+  buildElevatedArgLine,
+  deleteRule,
+  listRoutes,
+  listRules,
+  lockAddArgs,
+  lockReconcileArgs,
+  lockRemoveArgs,
+  parseCorePayload,
+  routeAddArgs,
+  routeDeleteArgs,
+  routeUpdateArgs,
+  rulesApplyArgs,
+  rulesClearArgs,
+  rulesDeleteArgs,
+  rulesRefreshArgs,
+  rulesUpdateArgs,
+  runCoreElevated,
+  runPowerShell,
+  saveSnapshot,
+  snapshotRestoreArgs,
+} from "./src/api";
+import { removeRule } from "./src/store";
 
 test("dashboard shows network overview and adapters", async () => {
   const app = await open("./App.tsx");
@@ -447,4 +472,197 @@ test("adding a default route can be cancelled at the confirmation", async () => 
   await app.press("id:route-save");
   await app.waitUntil(() => app.dialogs().some((d) => d.title?.includes("新增默认路由")));
   expect(app.texts().some((t) => t.includes("已添加路由 0.0.0.0/0"))).toBe(false);
+});
+
+test("a rule can be edited and its applied routes are cleared", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-rules");
+  await app.waitFor("绑定规则");
+
+  await app.press("id:apply-rules");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("已应用 3 条路由绑定")));
+
+  await app.press("label:编辑规则 OpenAI 走 Tailscale");
+  await app.waitFor("编辑绑定规则");
+  expect(app.value("id:rule-name")).toBe("OpenAI 走 Tailscale");
+  expect(app.value("id:rule-match")).toBe("api.openai.com");
+  await app.clear("id:rule-name");
+  await app.type("id:rule-name", "OpenAI 走有线");
+  await app.clear("id:rule-metric");
+  await app.type("id:rule-metric", "18");
+  await app.press("id:rule-save");
+  await app.waitUntil(() =>
+    app.texts().some((t) => t.includes("已更新规则 OpenAI 走有线") && t.includes("请重新点「应用规则」")),
+  );
+  await app.waitFor("OpenAI 走有线");
+
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+  expect(app.texts().some((t) => t.includes("104.18.6.192/32"))).toBe(false);
+});
+
+test("rule test panel resolves a domain and reports whether the rule is effective", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-rules");
+  await app.waitFor("规则测试");
+
+  await app.type("id:rule-test-target", "api.openai.com");
+  await app.press("id:rule-test-run");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("规则命中但尚未应用")));
+  expect(app.texts().some((t) => t === "104.18.6.192")).toBe(true);
+  expect(app.texts().some((t) => t === "2606:4700::6812:6c0")).toBe(true);
+  expect(app.texts().some((t) => t.includes("OpenAI 走 Tailscale"))).toBe(true);
+
+  await app.press("id:apply-rules");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("已应用 3 条路由绑定")));
+  await app.press("id:rule-test-run");
+  await app.waitUntil(() => app.texts().some((t) => t === "已生效"));
+
+  await app.clear("id:rule-test-target");
+  await app.type("id:rule-test-target", "10.99.0.1");
+  await app.press("id:rule-test-run");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("没有规则命中")));
+});
+
+test("rule test panel matches a CIDR rule for an IPv4 target", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-rules");
+  await app.waitFor("规则测试");
+
+  await app.type("id:rule-test-target", "10.20.5.7");
+  await app.press("id:rule-test-run");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("公司内网走有线")));
+  expect(app.texts().some((t) => t.includes("规则命中但尚未应用"))).toBe(true);
+});
+
+test("recent operations open a detail dialog with the command and numbered steps", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-routes");
+  await app.waitFor("路由表");
+  await app.press("label:新增路由");
+  await app.type("id:route-destination", "10.66.0.0/16");
+  await app.type("id:route-nexthop", "10.0.0.1");
+  await app.press("id:route-save");
+  await app.waitFor("10.66.0.0/16");
+
+  await app.press("id:nav-diagnose");
+  await app.waitFor("最近操作");
+  await app.press("id:audit-detail-0");
+  await app.waitFor("操作详情");
+  expect(app.texts().some((t) => t.includes("netroute.cmd routes add -Destination 10.66.0.0/16"))).toBe(true);
+  expect(app.texts().some((t) => t.includes("New-NetRoute -DestinationPrefix 10.66.0.0/16"))).toBe(true);
+  expect(app.texts().some((t) => t === "1.")).toBe(true);
+  expect(app.texts().some((t) => t.includes("管理员"))).toBe(true);
+});
+
+test("deleting a rule that is already gone reports 0 instead of failing", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.press("id:nav-rules");
+  await app.waitFor("绑定规则");
+
+  // The core treats a missing rule as ok (removedRoutes 0) so a stale delete never errors out.
+  expect(await deleteRule("  ghost-rule-id  ")).toBe(0);
+  // store.removeRule reloads the rule list even then, so nothing stale stays on screen.
+  expect(await removeRule("ghost-rule-id")).toBe(true);
+  expect((await listRules()).some((rule) => rule.id === "ghost-rule-id")).toBe(false);
+  await app.waitUntil(() => app.texts().some((t) => t.includes("共 3 条规则")));
+});
+
+test("demo elevation dispatcher replays every core op from its CLI args", async () => {
+  const added = await runCoreElevated(
+    routeAddArgs({
+      family: "IPv4",
+      destination: "10.44.0.0/24",
+      nextHop: "10.0.0.1",
+      interfaceIndex: 7,
+      metric: 25,
+      persistent: false,
+    }),
+  );
+  expect(added.route.destination).toBe("10.44.0.0/24");
+
+  const updated = await runCoreElevated(
+    routeUpdateArgs(added.route, {
+      family: "IPv4",
+      destination: "10.45.0.0/24",
+      nextHop: "10.0.0.1",
+      interfaceIndex: 7,
+      metric: 30,
+      persistent: false,
+    }),
+  );
+  expect(updated.route.metric).toBe(30);
+  const deleted = await runCoreElevated(routeDeleteArgs(updated.route));
+  expect(deleted.removed).toBe(1);
+
+  const updatedRule = await runCoreElevated(
+    rulesUpdateArgs("r5d6e7f8", {
+      name: "OpenAI",
+      matchType: "domain",
+      match: "api.openai.com",
+      interfaceIndex: 23,
+      nextHop: "",
+      metric: 12,
+    }),
+  );
+  expect(updatedRule.rule.metric).toBe(12);
+
+  const applied = await runCoreElevated(rulesApplyArgs());
+  expect(applied.success).toBe(true);
+  const refreshed = await runCoreElevated(rulesRefreshArgs());
+  expect(refreshed.changed.length).toBe(0);
+  const cleared = await runCoreElevated(rulesClearArgs());
+  expect(cleared.removedRoutes).toBeGreaterThan(0);
+  const removedRule = await runCoreElevated(rulesDeleteArgs("r9a0b1c2"));
+  expect(removedRule.removedRoutes).toBe(0);
+
+  const metric = await runCoreElevated(adapterMetricArgs(12, 8, "IPv4"));
+  expect(metric.updated.metric).toBe(8);
+  const dns = await runCoreElevated(adapterDnsArgs(12, ["9.9.9.9"], "lab.local"));
+  expect(dns.updated.interfaceIndex).toBe(12);
+
+  const route = (await listRoutes()).find((entry) => entry.destination === "10.0.0.0/24");
+  expect(route !== undefined).toBe(true);
+  const locked = await runCoreElevated(lockAddArgs(route!));
+  expect(locked.ok).toBe(true);
+  const reconciled = await runCoreElevated(lockReconcileArgs());
+  expect(reconciled.result.ok).toBe(true);
+  const unlocked = await runCoreElevated(lockRemoveArgs(route!));
+  expect(unlocked.destination).toBe("10.0.0.0/24");
+
+  await saveSnapshot();
+  const restored = await runCoreElevated(snapshotRestoreArgs());
+  expect(restored.ok).toBe(true);
+});
+
+test("elevated arg line keeps flags bare, quotes values and passes -StateDir and -ResultFile", () => {
+  const line = buildElevatedArgLine(
+    "C:\\Users\\me\\netroute.ps1",
+    ["-Command", "rules", "-Action", "update", "-Name", `it's a "test"`, "-NextHop", "", "-Force"],
+    "C:\\data",
+    "C:\\data\\elevated-result.json",
+  );
+  expect(line.startsWith('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\\Users\\me\\netroute.ps1"')).toBe(
+    true,
+  );
+  // PowerShell only binds an unquoted -Name as a parameter, so flags stay bare and values are quoted.
+  expect(line.includes('-Command "rules" -Action "update" -Name "it\'s a \\"test\\"" -NextHop "" -Force')).toBe(true);
+  expect(line.endsWith('-StateDir "C:\\data" -ResultFile "C:\\data\\elevated-result.json" -Json')).toBe(true);
+  const helper = buildElevateHelperScript(line);
+  expect(helper.includes("-Verb RunAs")).toBe(true);
+  expect(helper.includes("Start-Process -FilePath 'powershell.exe'")).toBe(true);
+  expect(helper.includes("exit $p.ExitCode")).toBe(true);
+});
+
+test("core payload parsing maps ADMIN_REQUIRED and failures to readable errors", () => {
+  expect(parseCorePayload('{"ok":true,"removed":2}', "fallback").removed).toBe(2);
+  expect(() => parseCorePayload('{"ok":false,"error":"ADMIN_REQUIRED: no"}', "fallback")).toThrow("需要管理员权限");
+  expect(() => parseCorePayload('{"ok":false,"error":"Rule not found: x"}', "fallback")).toThrow("Rule not found: x");
+  expect(() => parseCorePayload("   ", "fallback")).toThrow("fallback");
+  expect(() => parseCorePayload("not json", "fallback")).toThrow("not json");
 });

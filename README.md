@@ -164,9 +164,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\netroute.ps1 -Comm
 
 - NetRoute 默认以普通用户权限运行：只读查询（网卡/路由/诊断/审计/快照/导出）和规则配置编辑不需要管理员。
 - 需要管理员的写操作（路由增删改、规则 apply/refresh/clear、锁定/解锁/重锁、接口 metric/DNS、恢复快照）在 PowerShell 核心返回 `ADMIN_REQUIRED:` 时，GUI 不直接报错，而是弹出「需要管理员权限」对话框。
-- 点「以管理员身份重新运行」：先把本次动作（含参数）写入 `<dataDir>/pending-action.json`，再通过 `Start-Process -Verb RunAs` 以管理员身份启动同一个 `NetRoute.exe`；当前实例退出。新实例启动后读取并删除该文件，加载完数据后自动重放**这一次**失败的操作（路由添加/更新/删除、规则 apply/refresh/clear、锁定/解锁/重锁、DNS/metric、快照恢复），然后弹成功/失败提示。取消 UAC 或点「取消」则保持当前实例，不做任何改动。
+- 点「以管理员身份执行」：**单次操作提权，不重启应用**。GUI 先删掉旧的 `<dataDir>/elevated-result.json`，然后用 `Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList "…"` 以管理员身份运行**同一条**核心命令（`-NoProfile -NonInteractive -ExecutionPolicy Bypass -File '<netroute.ps1>' … -StateDir '<dataDir>' -ResultFile '<elevated-result.json>' -Json`；`-Flag` 保持裸写——PowerShell 不会把带引号的 `'-Name'` 当作参数名，只会当作位置参数；每个取值单引号包裹并把内部单引号翻倍，内部双引号翻倍以适应外层双引号字符串）。核心的 `Emit` / `Fail` 在 `-ResultFile` 存在时把同一份 JSON（UTF-8 无 BOM）写进该文件；GUI 读回后用与普通调用完全相同的解析逻辑处理（`ADMIN_REQUIRED:` → 仍缺权限；`ok:false` → 抛出 message），再按操作类型刷新数据并弹提示（`rules.apply` 更新 diff，`lock.*` 刷新锁定状态，`rules.clear` / `snapshot.restore` 提示数量）。UAC 被取消时提示「已取消管理员授权」。
 - CLI（`netroute.cmd` / `netroute.ps1`）仍然要求从管理员终端运行；一键提权只在 GUI 中提供。
-- 演示模式（Web/非 Windows）没有真实 UAC：添加 `192.0.2.0/24` 会模拟 `ADMIN_REQUIRED`，点提权按钮后演示后端模拟“已提权”并立即重放该动作，方便测试整条链路。
+- 演示模式（Web/非 Windows）没有真实 UAC：添加 `192.0.2.0/24` 会模拟 `ADMIN_REQUIRED`，点提权按钮后演示后端把同一条核心 CLI 参数交给内置的演示分发器执行并返回同样的 JSON，方便测试整条链路。
 
 ## 规则引擎 / 事务 / 持久化 / 导出实现说明
 
@@ -175,7 +175,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\netroute.ps1 -Comm
 - **GUID 持久化**：规则/锁定记录保存 `interfaceGuid` + `interfaceAlias`；应用/对账/刷新时 `Resolve-InterfaceIndex` 先按 GUID 查 `Get-NetAdapter -InterfaceGuid`，再按别名，最后才回退旧 ifIndex，并回写最新 ifIndex。
 - **域名 TTL 与自动刷新**：`Resolve-DomainRecords` 取 `Resolve-DnsName` 的 A/AAAA 与最小 TTL；`rules refresh` 对比新旧 IP 集合，变化时移除旧托管路由、添加新主机路由并更新 `resolvedIps/lastTtl`；`lock watch` 每 15 个周期（约 60 秒）自动刷新启用的域名规则，输出 `rule-refreshed` 事件。
 - **导出**：`routes export -Format script|csv|json` 分别生成 `route -p add` / `netsh interface ipv6 add route` 脚本、带表头 CSV、含 rules/managed/locked 的 JSON。
-- **审计**：所有写操作（路由/网卡/规则/锁定）追加 JSONL 到 `<StateDir>/audit.log`，`audit -Limit N` 返回最近 N 条；GUI 诊断页显示最近 8 条。
+- **审计**：所有写操作（路由/网卡/规则/锁定）追加 JSONL 到 `<StateDir>/audit.log`，每行含 `at / action / detail / admin`，以及 `command`（等价 CLI 命令，如 `netroute.cmd routes add -Destination 10.20.0.0/16 -InterfaceIndex 7 -NextHop 10.0.0.1 -Metric 15 -Persistent 0`）与 `steps`（本次实际执行的 Windows 命令，如 `New-NetRoute -DestinationPrefix … -PolicyStore ActiveStore`、`route.exe add … metric 15 if 7`、`Set-NetIPInterface -InterfaceIndex 7 -AddressFamily IPv4 -AutomaticMetric Disabled -InterfaceMetric 5`）。`audit -Limit N` 返回最近 N 条；GUI 诊断页「最近操作」是表格（时间 / 操作 / 概要 / 权限），每行「详情」弹窗显示完整命令与编号步骤，读取最近 50 条、最多显示 20 行。
+- **规则编辑（`rules update`）**：按 `-Id` 定位规则，校验 `-MatchType cidr|domain`、CIDR 合法性、`-InterfaceIndex` 与 metric；管理员身份下先尽力删除该规则已下发的托管路由并清空 `applied`，再更新字段（保留 `id / enabled / hits / createdAt`），审计记为 `rules.update`。因为托管路由被清除，编辑后需要重新点「应用规则」。
+- **规则测试（`rules test -Target <域名或IP>`）**：只读、不需要管理员。返回 `target / isDomain / resolvedIps（ip + ttl）/ matched（按优先级第一条命中的启用规则）/ matches / ipRoutes（每个 IP 在路由表中最长前缀命中的 destination / interfaceIndex / interfaceAlias / nextHop / metric / protocol）/ effective`（命中规则且每个解析 IP 的生效路由都指向该规则网卡）。域名规则匹配同名或子域（`target` 以 `.` + `match` 结尾）；IP 目标时域名规则按 `rule.resolvedIps` 命中；CIDR 规则支持 IPv4 与 IPv6。
+- **删除幂等**：`rules delete` 在 id 不在状态文件里时返回 `ok:true, removedRoutes:0, missing:true`（不再 Fail），Id 会先 `Trim()`；GUI 无论成功失败都会重新加载，不会留下已删除的规则。
+- **状态文件并发**：`lock watch` 只在本次 tick 真的有变化时才写状态，并且先重新读取状态文件，再只合并它自己负责的部分（它碰过的 `lockedRoutes` 条目、`lockStatus`，以及域名刷新涉及的规则的 `applied / resolvedIps / lastTtl / lastResolvedAt`），不会覆盖 GUI 同时进行的规则/路由写入。GUI 的每次核心调用（含提权与守护进程）都带 `-StateDir <dataDir>`，保证提权与普通运行读写同一个状态文件。
 - **连通性测试**：`nettest -Action ping|port|dns|traceroute -Target -Port`，分别使用 `Test-Connection`、`Test-NetConnection -InformationLevel Quiet`、`Resolve-DnsName`、`tracert.exe`。
 
 ## 竞品调研后仍缺的功能（P0/P1/P2）

@@ -5,8 +5,10 @@ import { Card, SectionTitle } from "../ui/Card";
 import { Badge } from "../ui/Badge";
 import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
+import { Dialog } from "../ui/Dialog";
 import { Spinner } from "../ui/Empty";
 import { PageHeader } from "../components/TopBar";
+import type { AuditEntry } from "../types";
 import {
   allAdapters,
   allLocked,
@@ -34,6 +36,8 @@ export function Diagnose() {
   const target = signal("");
   const netTarget = signal("");
   const netPort = signal("443");
+  const auditDetail = signal<AuditEntry | null>(null);
+  const setAuditDetail = (entry: AuditEntry | null) => auditDetail.set(entry);
   const report = () => doctorReport();
 
   const defaultRoutes = () => {
@@ -353,27 +357,110 @@ export function Diagnose() {
 
           <Card class="gap-3">
             <View class="flex-row items-center justify-between gap-3">
-              <SectionTitle title="最近操作" subtitle="路由 / 规则 / 锁定 / 网卡设置写入审计日志（audit.log）" />
+              <SectionTitle title="最近操作" subtitle="路由 / 规则 / 锁定 / 网卡设置写入审计日志（audit.log），点「详情」查看完整命令与执行步骤" />
               <IconButton icon="refresh" label="刷新操作日志" variant="outline" disabled={!!busyLabel()} onPress={() => void refreshAll()} />
             </View>
-            <If when={auditLog().length === 0} else={<View class="gap-1.5">
-              <Each of={auditLog().slice(0, 8)} key={(entry, i) => `${entry.at}-${i}`}>
-                {(entry) => (
-                  <View class="flex-row items-center gap-2">
-                    <Text class="w-28 shrink-0 font-mono text-xs text-muted-foreground">
-                      {entry().at.slice(11, 19)}
-                    </Text>
-                    <Badge label={entry().action} tone="neutral" />
-                    <Text class="flex-1 text-xs text-foreground">{entry().detail}</Text>
+            <If
+              when={auditLog().length === 0}
+              else={
+                <View class="gap-0">
+                  <View class="flex-row items-center gap-2 border-b border-border pb-1.5">
+                    <Text class="w-20 shrink-0 text-xs font-semibold text-muted-foreground">时间</Text>
+                    <Text class="w-40 shrink-0 text-xs font-semibold text-muted-foreground">操作</Text>
+                    <Text class="flex-1 text-xs font-semibold text-muted-foreground">概要</Text>
+                    <Text class="w-16 shrink-0 text-xs font-semibold text-muted-foreground">权限</Text>
+                    <Text class="w-14 shrink-0 text-xs font-semibold text-muted-foreground"> </Text>
                   </View>
-                )}
-              </Each>
-            </View>}>
+                  <Each of={auditLog().slice(0, 20)} key={(entry, i) => `${entry.at}-${i}`}>
+                    {(entry, index) => (
+                      <View class="flex-row items-center gap-2 border-b border-border/50 py-1.5">
+                        <Text class="w-20 shrink-0 font-mono text-xs text-muted-foreground">
+                          {entry().at.slice(11, 19)}
+                        </Text>
+                        <View class="w-40 shrink-0">
+                          <Badge label={entry().action} tone="neutral" />
+                        </View>
+                        <Text class="flex-1 text-xs text-foreground">{entry().detail}</Text>
+                        <View class="w-16 shrink-0">
+                          <Badge label={entry().admin ? "管理员" : "普通"} tone={entry().admin ? "success" : "neutral"} />
+                        </View>
+                        <View class="w-14 shrink-0">
+                          <Button
+                            label="详情"
+                            variant="ghost"
+                            size="sm"
+                            onPress={() => setAuditDetail(entry())}
+                            testID={`audit-detail-${index()}`}
+                          />
+                        </View>
+                      </View>
+                    )}
+                  </Each>
+                </View>
+              }
+            >
               <Text class="text-sm text-muted-foreground">还没有操作记录。修改路由、规则、锁定或网卡设置后会出现在这里。</Text>
             </If>
           </Card>
         </Scroll>
       </If>
+
+      <Dialog
+        open={!!auditDetail()}
+        onOpenChange={(open) => {
+          if (!open) setAuditDetail(null);
+        }}
+        title="操作详情"
+        subtitle={auditDetail() ? `${auditDetail()!.action} · ${auditDetail()!.at.slice(0, 19).replace("T", " ")}` : ""}
+        widthClass="w-140"
+        testID="audit-detail-dialog"
+        footer={
+          <View class="flex-row items-center gap-2">
+            <Button label="关闭" variant="ghost" onPress={() => setAuditDetail(null)} />
+          </View>
+        }
+      >
+        <If when={auditDetail()}>
+          {(entry) => (
+            <View class="gap-3">
+              <View class="flex-row items-center gap-2">
+                <Badge label={entry().action} tone="neutral" />
+                <Badge label={entry().admin ? "管理员" : "普通"} tone={entry().admin ? "success" : "neutral"} />
+                <Text class="flex-1 text-xs text-muted-foreground">{entry().detail}</Text>
+              </View>
+              <View class="gap-1">
+                <Text class="text-xs font-semibold text-muted-foreground">完整命令</Text>
+                <If
+                  when={!!entry().command}
+                  else={<Text class="text-xs text-muted-foreground">这条记录没有保存命令（旧版本写入的审计行）。</Text>}
+                >
+                  <Text class="rounded-(--radius-control) bg-secondary px-3 py-2 font-mono text-xs text-foreground">
+                    {entry().command}
+                  </Text>
+                </If>
+              </View>
+              <View class="gap-1">
+                <Text class="text-xs font-semibold text-muted-foreground">执行步骤</Text>
+                <If
+                  when={entry().steps && entry().steps!.length > 0}
+                  else={<Text class="text-xs text-muted-foreground">没有记录具体步骤。</Text>}
+                >
+                  <View class="gap-1">
+                    <Each of={entry().steps ?? []} key={(step, i) => `${i}-${step}`}>
+                      {(step, i) => (
+                        <View class="flex-row items-start gap-2 rounded-(--radius-inset) bg-secondary px-2 py-1.5">
+                          <Text class="w-5 shrink-0 font-mono text-xs text-muted-foreground">{i() + 1}.</Text>
+                          <Text class="flex-1 font-mono text-xs text-foreground">{step()}</Text>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </If>
+              </View>
+            </View>
+          )}
+        </If>
+      </Dialog>
     </View>
   );
 }

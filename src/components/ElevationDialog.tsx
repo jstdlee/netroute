@@ -18,7 +18,7 @@ export function ElevationDialog() {
         <View class="flex-row items-center gap-2">
           <Button label="取消" variant="ghost" onPress={() => cancelElevation()} />
           <Button
-            label="以管理员身份重新运行"
+            label="以管理员身份执行"
             icon="shield"
             onPress={() => void confirmElevation()}
             testID="elevation-confirm"
@@ -32,10 +32,10 @@ export function ElevationDialog() {
           <Text class="flex-1 text-sm font-medium text-foreground">{currentElevation()?.label ?? ""}</Text>
         </View>
         <Text class="text-sm leading-relaxed text-muted-foreground">
-          NetRoute 默认以普通权限运行。点击「以管理员身份重新运行」后，Windows 会弹出 UAC 确认；确认后应用将以管理员身份重启，并自动重新执行一次刚才失败的操作。
+          NetRoute 默认以普通权限运行。点击「以管理员身份执行」后，Windows 会弹出 UAC 确认；确认后这一个操作会以管理员身份执行并立即返回结果，应用本身不会重启。
         </Text>
         <Text class="text-xs leading-relaxed text-muted-foreground">
-          只重放这一次操作；重启后如果仍然失败，会给出具体错误。
+          只提权这一次操作；UAC 提示被取消或操作失败时会给出具体原因。
         </Text>
       </View>
     </Dialog>

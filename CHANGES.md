@@ -1,3 +1,23 @@
+# NetRoute v1.0.5
+
+## 修复
+
+- **一键提权**：改为「单次操作提权」，不再重启应用。`netroute.ps1` 新增 `-ResultFile`，`Emit` / `Fail` 在设置时把同一份 JSON（UTF-8 无 BOM）写入该文件；`api.runCoreElevated()` 写一个 `elevate-helper.ps1` 调 `Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden` 运行同一条核心命令（参数值用双引号包裹——PowerShell 的 `-File` 不认单引号路径），再读回结果文件按普通路径的规则解析并应用。删除了 `pending-action.json` / 进程重启 / 启动时重放的设计。UAC 被取消时提示「已取消管理员授权」。
+- **删除规则提示 not found 且规则仍留在列表**：`rules delete` 改为幂等（id 不存在时 `ok:true, removedRoutes:0, missing:true`，并 `Trim()` Id）；`store.removeRule()` 无论成功失败都重新加载数据，若规则仍然存在则明确报错。
+- **`lock watch` 覆盖 GUI 写入**：守护进程只在本次 tick 有实际变化时才写状态文件，并且先重新读取、只合并自己负责的字段（碰过的 `lockedRoutes` 条目、`lockStatus`，以及域名刷新涉及规则的 `applied / resolvedIps / lastTtl / lastResolvedAt`），不再把并发新增/删除的规则写回去。
+- **状态文件路径不一致**：GUI 的每次核心调用（`runCore`、`runCoreElevated`、锁定守护进程）都带 `-StateDir <dataDir>`，提权与普通运行读写同一个状态文件。
+- `-Suffix` / `-NextHop` 这类可选参数改为按脚本级 `$PSBoundParameters` 判断（函数内的 `$PSBoundParameters` 永远是空的，导致 Windows 上 DNS 后缀实际上从未下发）。
+
+## 新增
+
+- **规则可编辑**：`rules update -Id …`（校验 matchType / CIDR / InterfaceIndex / metric，管理员身份下先删除已下发托管路由并清空 `applied`，保留 id / enabled / hits / createdAt，审计 `rules.update`）；规则卡片新增编辑按钮与「编辑绑定规则」对话框，保存后提示托管路由已清除、需重新点「应用规则」。
+- **规则测试模式**：只读 `rules test -Target <域名或 IP>`，返回解析到的 IP（含 TTL）、按优先级命中的规则、每个 IP 在路由表中的最长前缀命中路由，以及 `effective`（命中且生效路由都指向该规则网卡）。规则页新增「规则测试」面板：解析结果、命中规则或「没有规则命中」、每个 IP 的网卡 / 下一跳 / 前缀，以及「已生效 / 规则命中但尚未应用（点「应用规则」）/ 没有规则命中」结论。规则卡片直接列出解析到的 IP 与最近解析时间。
+- **最近操作可追溯**：审计行新增 `command`（等价 CLI 命令）与 `steps`（本次实际执行的 Windows 命令，来自 `Add-RouteInternal` / `Remove-RouteInternal` / 规则 apply+refresh / 网卡 metric+dns 的步骤日志）。诊断页「最近操作」改为表格（时间 / 操作 / 概要 / 权限），每行「详情」弹窗显示完整命令与编号步骤。
+
+## 测试
+
+- UI 无头测试 29 → 37 条（新增：规则编辑、规则测试面板（域名 / IPv4 网段 / 未命中 / 已生效）、审计详情弹窗、删除不存在的规则、提权 CLI 参数分发、提权参数行构造与结果解析），行覆盖率 78.6%（1235/1571，CI 门禁 ≥75%）。
+
 # NetRoute v1.0.4
 
 ## 修复

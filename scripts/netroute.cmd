@@ -5,6 +5,8 @@ rem   netroute.cmd adapters --json
 rem   netroute.cmd routes list --json
 rem   netroute.cmd routes add --destination 10.20.0.0/16 --interface-index 7 --next-hop 10.0.0.1 --metric 15 --persistent 1
 rem   netroute.cmd rules add --name "OpenAI via Tailscale" --match-type domain --match api.openai.com --interface-index 23
+rem   netroute.cmd rules update --id r5d6e7f8 --name "OpenAI" --match-type domain --match api.openai.com --interface-index 23
+rem   netroute.cmd rules test --target api.openai.com
 rem   netroute.cmd rules apply
 rem   netroute.cmd diagnose --target 1.1.1.1
 setlocal enabledelayedexpansion
@@ -44,7 +46,7 @@ exit /b %errorlevel%
 echo NetRoute CLI
 echo   netroute.cmd adapters [--json]
 echo   netroute.cmd routes list^|add^|delete^|update^|snapshot^|restore^|export^|import [options] [--json]
-echo   netroute.cmd rules list^|add^|delete^|toggle^|apply^|clear [options] [--json]
+echo   netroute.cmd rules list^|add^|update^|delete^|toggle^|reorder^|apply^|refresh^|clear^|test [options] [--json]
 echo   netroute.cmd diagnose [--target IP] [--json]
 echo Run as Administrator for routes/rules changes.
 exit /b 0

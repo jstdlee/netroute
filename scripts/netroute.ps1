@@ -12,8 +12,14 @@
   .\netroute.ps1 -Command routes -Action list -Json
   .\netroute.ps1 -Command routes -Action add -Destination 10.20.0.0/16 -InterfaceIndex 7 -NextHop 10.0.0.1 -Metric 15 -Persistent 1 -Json
   .\netroute.ps1 -Command rules -Action add -Name "OpenAI via Tailscale" -MatchType domain -Match api.openai.com -InterfaceIndex 23 -Json
+  .\netroute.ps1 -Command rules -Action update -Id r5d6e7f8 -Name "OpenAI via Tailscale" -MatchType domain -Match api.openai.com -InterfaceIndex 23 -Json
+  .\netroute.ps1 -Command rules -Action test -Target api.openai.com -Json
   .\netroute.ps1 -Command rules -Action apply -Json
   .\netroute.ps1 -Command diagnose -Target 1.1.1.1 -Json
+
+.NOTES
+  -ResultFile <path> additionally writes the JSON result (UTF-8 without BOM) to that file so an
+  elevated run started by the GUI can hand its result back to the non-elevated process.
 #>
 [CmdletBinding()]
 param(
@@ -34,6 +40,7 @@ param(
   [string]$OldNextHop = "",
   [string]$Path = "",
   [string]$StateDir = "",
+  [string]$ResultFile = "",
   [string]$Family = "",
   [string]$Automatic = "",
   [string]$Format = "json",
@@ -61,6 +68,9 @@ if (-not $script:IsWindowsHost) {
 }
 
 # ---------- state ----------
+# $PSBoundParameters is per-function, so keep the script's own bound parameters to know
+# whether an optional flag (e.g. -Suffix, -NextHop) was passed explicitly.
+$script:BoundParams = $PSBoundParameters
 if ([string]::IsNullOrWhiteSpace($StateDir)) {
   if ($env:LOCALAPPDATA) { $StateDir = Join-Path $env:LOCALAPPDATA "NetRoute" }
   else { $StateDir = Join-Path $HOME ".netroute" }
@@ -106,7 +116,9 @@ function Write-State($state) {
 
 function Fail([string]$message) {
   if ($Json) {
-    @{ ok = $false; error = $message } | ConvertTo-Json -Compress
+    $payload = @{ ok = $false; error = $message } | ConvertTo-Json -Compress
+    Write-ResultFile $payload
+    $payload
   } else {
     Write-Error $message
   }
@@ -114,11 +126,19 @@ function Fail([string]$message) {
 }
 
 function Emit($payload) {
-  if ($Json) {
-    $payload | ConvertTo-Json -Depth 8 -Compress
-  } else {
-    $payload | ConvertTo-Json -Depth 8
-  }
+  $text = $(if ($Json) { $payload | ConvertTo-Json -Depth 8 -Compress } else { $payload | ConvertTo-Json -Depth 8 })
+  Write-ResultFile $text
+  $text
+}
+
+# ---------- elevation result file ----------
+# An elevated run is started with -ResultFile so the (non-elevated) caller can read the
+# JSON result even though it cannot capture the elevated process's stdout.
+function Write-ResultFile([string]$text) {
+  if ([string]::IsNullOrWhiteSpace($ResultFile)) { return }
+  try {
+    [System.IO.File]::WriteAllText($ResultFile, $text, (New-Object System.Text.UTF8Encoding($false)))
+  } catch {}
 }
 
 function Test-Admin {
@@ -135,9 +155,32 @@ function Require-Admin {
   }
 }
 
-function Write-Audit([string]$action, [string]$detail) {
+# Every concrete Windows command the core executes is appended here and stored with the
+# next audit entry, so "最近操作" can show exactly what ran.
+$script:StepLog = New-Object System.Collections.ArrayList
+
+function Add-Step([string]$command) {
+  if ([string]::IsNullOrWhiteSpace($command)) { return }
   try {
-    $line = @{ at = (Get-Date).ToString("o"); action = $action; detail = $detail; admin = (Test-Admin) } | ConvertTo-Json -Compress
+    [void]$script:StepLog.Add($command)
+    while ($script:StepLog.Count -gt 60) { $script:StepLog.RemoveAt(0) }
+  } catch {}
+}
+
+function Format-CliArg([string]$value) {
+  if ($null -eq $value -or $value -eq "") { return "''" }
+  if ($value -match "[\s']") { return "'" + ($value -replace "'", "''") + "'" }
+  return $value
+}
+
+function Write-Audit([string]$action, [string]$detail, [string]$Command = "") {
+  try {
+    $steps = @($script:StepLog)
+    $script:StepLog.Clear()
+    $entry = [ordered]@{ at = (Get-Date).ToString("o"); action = $action; detail = $detail; admin = (Test-Admin) }
+    if (-not [string]::IsNullOrWhiteSpace($Command)) { $entry["command"] = $Command }
+    if ($steps.Count -gt 0) { $entry["steps"] = @($steps) }
+    $line = $entry | ConvertTo-Json -Compress
     Add-Content -LiteralPath (Join-Path $StateDir "audit.log") -Value $line -Encoding UTF8
   } catch {}
 }
@@ -431,23 +474,28 @@ function Add-RouteInternal([string]$dest, [int]$ifIndex, [string]$nextHop, [int]
     $same = $existing | Where-Object { [int]$_.RouteMetric -eq $routeMetric } | Select-Object -First 1
     if ($same) { return $same }
     foreach ($e in $existing) {
+      Add-Step "Remove-NetRoute -DestinationPrefix $dest -InterfaceIndex $ifIndex -NextHop $nextHop -AddressFamily $family -Confirm:`$false"
       try { Remove-NetRoute -DestinationPrefix $dest -InterfaceIndex $ifIndex -NextHop $nextHop -AddressFamily $family -Confirm:$false -ErrorAction Stop } catch {}
     }
   }
   try {
+    Add-Step "New-NetRoute -DestinationPrefix $dest -InterfaceIndex $ifIndex -NextHop $nextHop -RouteMetric $routeMetric -PolicyStore ActiveStore"
     New-NetRoute -DestinationPrefix $dest -InterfaceIndex $ifIndex -NextHop $nextHop -RouteMetric $routeMetric -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
   } catch {
     if ($family -eq "IPv4") {
       $addr = $dest.Split("/")[0]
       $prefix = [int]$dest.Split("/")[1]
       $mask = Get-IPv4Mask $prefix
+      Add-Step "route.exe add $addr mask $mask $nextHop metric $routeMetric if $ifIndex"
       & route.exe add $addr mask $mask $nextHop metric $routeMetric if $ifIndex | Out-Null
     } else {
+      Add-Step "netsh.exe interface ipv6 add route $dest interface=$ifIndex nexthop=$nextHop metric=$routeMetric"
       & netsh.exe interface ipv6 add route $dest interface=$ifIndex nexthop=$nextHop metric=$routeMetric | Out-Null
     }
   }
   if ($persistent) {
     try {
+      Add-Step "New-NetRoute -DestinationPrefix $dest -InterfaceIndex $ifIndex -NextHop $nextHop -RouteMetric $routeMetric -PolicyStore PersistentStore"
       New-NetRoute -DestinationPrefix $dest -InterfaceIndex $ifIndex -NextHop $nextHop -RouteMetric $routeMetric -PolicyStore PersistentStore -ErrorAction Stop | Out-Null
     } catch {
       try {
@@ -455,8 +503,10 @@ function Add-RouteInternal([string]$dest, [int]$ifIndex, [string]$nextHop, [int]
           $addr = $dest.Split("/")[0]
           $prefix = [int]$dest.Split("/")[1]
           $mask = Get-IPv4Mask $prefix
+          Add-Step "route.exe -p add $addr mask $mask $nextHop metric $routeMetric if $ifIndex"
           & route.exe -p add $addr mask $mask $nextHop metric $routeMetric if $ifIndex | Out-Null
         } else {
+          Add-Step "netsh.exe interface ipv6 add route $dest interface=$ifIndex nexthop=$nextHop metric=$routeMetric store=persistent"
           & netsh.exe interface ipv6 add route $dest interface=$ifIndex nexthop=$nextHop metric=$routeMetric store=persistent | Out-Null
         }
       } catch {
@@ -514,20 +564,34 @@ function Remove-RouteInternal([string]$dest, [int]$ifIndex, [string]$nextHop, [b
       throw "Route $dest on interface $ifIndex is locked. Unlock it first."
     }
     try {
+      Add-Step "Remove-NetRoute -DestinationPrefix $dest -InterfaceIndex $ifIndex -NextHop $nh -AddressFamily $family -Confirm:`$false"
       Remove-NetRoute -DestinationPrefix $dest -InterfaceIndex $ifIndex -NextHop $nh -AddressFamily $family -Confirm:$false -ErrorAction Stop
       $removed++
     } catch {
       try {
-        if ($family -eq "IPv4") { & route.exe delete $dest.Split("/")[0] $nh if $ifIndex | Out-Null }
-        else { & netsh.exe interface ipv6 delete route $dest interface=$ifIndex nexthop=$nh | Out-Null }
+        if ($family -eq "IPv4") {
+          Add-Step "route.exe delete $($dest.Split("/")[0]) $nh if $ifIndex"
+          & route.exe delete $dest.Split("/")[0] $nh if $ifIndex | Out-Null
+        } else {
+          Add-Step "netsh.exe interface ipv6 delete route $dest interface=$ifIndex nexthop=$nh"
+          & netsh.exe interface ipv6 delete route $dest interface=$ifIndex nexthop=$nh | Out-Null
+        }
         $removed++
       } catch {}
     }
     if ($persistent) {
-      try { Remove-NetRoute -DestinationPrefix $dest -InterfaceIndex $ifIndex -NextHop $nh -AddressFamily $family -PolicyStore PersistentStore -Confirm:$false -ErrorAction Stop } catch {
+      try {
+        Add-Step "Remove-NetRoute -DestinationPrefix $dest -InterfaceIndex $ifIndex -NextHop $nh -AddressFamily $family -PolicyStore PersistentStore -Confirm:`$false"
+        Remove-NetRoute -DestinationPrefix $dest -InterfaceIndex $ifIndex -NextHop $nh -AddressFamily $family -PolicyStore PersistentStore -Confirm:$false -ErrorAction Stop
+      } catch {
         try {
-          if ($family -eq "IPv4") { & route.exe delete $dest.Split("/")[0] $nh if $ifIndex | Out-Null }
-          else { & netsh.exe interface ipv6 delete route $dest interface=$ifIndex nexthop=$nh store=persistent | Out-Null }
+          if ($family -eq "IPv4") {
+            Add-Step "route.exe -p delete $($dest.Split("/")[0]) $nh if $ifIndex"
+            & route.exe delete $dest.Split("/")[0] $nh if $ifIndex | Out-Null
+          } else {
+            Add-Step "netsh.exe interface ipv6 delete route $dest interface=$ifIndex nexthop=$nh store=persistent"
+            & netsh.exe interface ipv6 delete route $dest interface=$ifIndex nexthop=$nh store=persistent | Out-Null
+          }
         } catch {}
       }
     }
@@ -581,16 +645,18 @@ function Cmd-Adapters {
     foreach ($fam in $families) {
       try {
         if ($isAuto) {
+          Add-Step "Set-NetIPInterface -InterfaceIndex $ifIndex -AddressFamily $fam -AutomaticMetric Enabled"
           Set-NetIPInterface -InterfaceIndex $ifIndex -AddressFamily $fam -AutomaticMetric Enabled -ErrorAction Stop
         } else {
+          Add-Step "Set-NetIPInterface -InterfaceIndex $ifIndex -AddressFamily $fam -AutomaticMetric Disabled -InterfaceMetric $metricValue"
           Set-NetIPInterface -InterfaceIndex $ifIndex -AddressFamily $fam -AutomaticMetric Disabled -InterfaceMetric $metricValue -ErrorAction Stop
         }
       } catch {
         Fail "Failed to update $fam interface metric on #${ifIndex}: $($_.Exception.Message)"
       }
     }
-    Write-Audit "adapters.set-metric" "interface=$ifIndex families=$($families -join ',') automatic=$isAuto metric=$metricValue"
-    Emit @{ ok = $true; adapters = (Get-AdapterList); updated = @{ interfaceIndex = $ifIndex; families = $families; automatic = $isAuto; metric = $(if ($isAuto) { $null } else { $metricValue }) } }
+    Write-Audit "adapters.set-metric" "interface=$ifIndex families=$($families -join ',') automatic=$isAuto metric=$metricValue" "netroute.cmd adapters set-metric -InterfaceIndex $ifIndex -Family $(Format-CliArg $Family) $(if ($isAuto) { '-Automatic 1' } else { "-Metric $metricValue" })"
+    Emit @{ ok = $true; adapters = (Get-AdapterList); updated = @{ interfaceIndex = $ifIndex; families = $families; family = $Family; automatic = $isAuto; metric = $(if ($isAuto) { $null } else { $metricValue }) } }
     return
   }
   if ($Action.ToLowerInvariant() -eq "set-dns") {
@@ -609,21 +675,24 @@ function Cmd-Adapters {
     }
     try {
       if ($servers.Count -eq 0) {
+        Add-Step "Set-DnsClientServerAddress -InterfaceIndex $ifIndex -ResetServerAddresses"
         Set-DnsClientServerAddress -InterfaceIndex $ifIndex -ResetServerAddresses -ErrorAction Stop
       } else {
+        Add-Step "Set-DnsClientServerAddress -InterfaceIndex $ifIndex -ServerAddresses $($servers -join ',')"
         Set-DnsClientServerAddress -InterfaceIndex $ifIndex -ServerAddresses $servers -ErrorAction Stop
       }
     } catch {
       Fail "Failed to set DNS servers on #${ifIndex}: $($_.Exception.Message)"
     }
-    if ($PSBoundParameters.ContainsKey("Suffix")) {
+    if ($script:BoundParams.ContainsKey("Suffix")) {
       try {
+        Add-Step "Set-DnsClient -InterfaceIndex $ifIndex -ConnectionSpecificSuffix '$Suffix'"
         Set-DnsClient -InterfaceIndex $ifIndex -ConnectionSpecificSuffix $Suffix -ErrorAction Stop
       } catch {
         Fail "Failed to set DNS suffix on #${ifIndex}: $($_.Exception.Message)"
       }
     }
-    Write-Audit "adapters.set-dns" "interface=$ifIndex dns=$($servers -join ',') suffix=$Suffix"
+    Write-Audit "adapters.set-dns" "interface=$ifIndex dns=$($servers -join ',') suffix=$Suffix" "netroute.cmd adapters set-dns -InterfaceIndex $ifIndex -Dns $(Format-CliArg ($servers -join ',')) -Suffix $(Format-CliArg $Suffix)"
     Emit @{ ok = $true; adapters = (Get-AdapterList); updated = @{ interfaceIndex = $ifIndex; dns = $servers; suffix = $Suffix } }
     return
   }
@@ -647,7 +716,7 @@ function Cmd-Routes {
       $isPersistent = ($Persistent -eq "1" -or $Persistent -eq "true" -or $Persistent -eq "True")
       $route = Add-RouteInternal $Destination $ifIndex $NextHop $routeMetric $isPersistent $state
       Write-State $state
-      Write-Audit "routes.add" "dest=$($route.destination) if=$ifIndex nextHop=$($route.nextHop) metric=$routeMetric persistent=$isPersistent"
+      Write-Audit "routes.add" "dest=$($route.destination) if=$ifIndex nextHop=$($route.nextHop) metric=$routeMetric persistent=$isPersistent" "netroute.cmd routes add -Destination $($route.destination) -InterfaceIndex $ifIndex -NextHop $($route.nextHop) -Metric $routeMetric -Persistent $(if ($isPersistent) { 1 } else { 0 })"
       Emit @{ ok = $true; route = $route }
       return
     }
@@ -663,8 +732,8 @@ function Cmd-Routes {
         Fail $_.Exception.Message
       }
       Write-State $state
-      Write-Audit "routes.delete" "dest=$Destination if=$ifIndex nextHop=$NextHop removed=$removed"
-      Emit @{ ok = $true; removed = $removed }
+      Write-Audit "routes.delete" "dest=$Destination if=$ifIndex nextHop=$NextHop removed=$removed" "netroute.cmd routes delete -Destination $(Format-CliArg $Destination) -InterfaceIndex $ifIndex -NextHop $(Format-CliArg $NextHop) -Persistent $(if ($isPersistent) { 1 } else { 0 })$(if ($Force) { ' -Force' } else { '' })"
+      Emit @{ ok = $true; removed = $removed; destination = $Destination }
       return
     }
     "update" {
@@ -698,7 +767,7 @@ function Cmd-Routes {
         Fail "Update failed, previous route restored: $($_.Exception.Message)"
       }
       Write-State $state
-      Write-Audit "routes.update" "old=$oldDest->$Destination if=$ifIndex nextHop=$NextHop metric=$routeMetric"
+      Write-Audit "routes.update" "old=$oldDest->$Destination if=$ifIndex nextHop=$NextHop metric=$routeMetric" "netroute.cmd routes update -OldDestination $oldDest -OldInterfaceIndex $oldIf -OldNextHop $(Format-CliArg $oldNh) -Destination $(Format-CliArg $Destination) -InterfaceIndex $ifIndex -NextHop $(Format-CliArg $NextHop) -Metric $routeMetric -Persistent $(if ($isPersistent) { 1 } else { 0 })"
       Emit @{ ok = $true; route = $route }
       return
     }
@@ -712,7 +781,7 @@ function Cmd-Routes {
         managed   = @($state.managedRoutes)
       }
       [System.IO.File]::WriteAllText($file, ($snap | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($false)))
-      Write-Audit "routes.snapshot" "path=$file"
+      Write-Audit "routes.snapshot" "path=$file" "netroute.cmd routes snapshot"
       Emit @{ ok = $true; path = $file; routes = @($snap.routes).Count; rules = @($snap.rules).Count }
       return
     }
@@ -742,6 +811,7 @@ function Cmd-Routes {
       }
       if ($snap.rules) { $state.rules = @($snap.rules) }
       Write-State $state
+      Write-Audit "routes.restore" "path=$file addedRoutes=$added rules=$(@($state.rules).Count)" "netroute.cmd routes restore -Path $(Format-CliArg $file)"
       Emit @{ ok = $true; path = $file; addedRoutes = $added; rules = @($state.rules).Count }
       return
     }
@@ -789,7 +859,7 @@ function Cmd-Routes {
         }
         [System.IO.File]::WriteAllText($out, ($payload | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($false)))
       }
-      Write-Audit "routes.export" "format=$fmt path=$out"
+      Write-Audit "routes.export" "format=$fmt path=$out" "netroute.cmd routes export -Format $(Format-CliArg $fmt) -Path $(Format-CliArg $out)"
       Emit @{ ok = $true; path = $out; format = $fmt }
       return
     }
@@ -838,6 +908,52 @@ function Resolve-DomainRecords([string]$domain) {
   return @($out)
 }
 
+function Test-IPInCidr([string]$ip, [string]$cidr) {
+  try {
+    $parts = ([string]$cidr).Split("/")
+    if ($parts.Count -ne 2) { return $false }
+    $network = [System.Net.IPAddress]::Parse($parts[0])
+    $address = [System.Net.IPAddress]::Parse($ip)
+    if ($network.AddressFamily -ne $address.AddressFamily) { return $false }
+    $prefix = 0
+    if (-not [int]::TryParse($parts[1], [ref]$prefix)) { return $false }
+    $netBytes = $network.GetAddressBytes()
+    $ipBytes = $address.GetAddressBytes()
+    if ($prefix -lt 0 -or $prefix -gt ($netBytes.Length * 8)) { return $false }
+    $fullBytes = [Math]::Floor($prefix / 8)
+    for ($i = 0; $i -lt $fullBytes; $i++) { if ($netBytes[$i] -ne $ipBytes[$i]) { return $false } }
+    $rem = $prefix % 8
+    if ($rem -gt 0) {
+      $mask = [byte]((255 -shl (8 - $rem)) -band 255)
+      if (($netBytes[$fullBytes] -band $mask) -ne ($ipBytes[$fullBytes] -band $mask)) { return $false }
+    }
+    return $true
+  } catch {
+    return $false
+  }
+}
+
+function Get-WinningRoute([string]$ip, $routes) {
+  $best = $null
+  $bestPrefix = -1
+  $bestMetric = [int]::MaxValue
+  $family = Get-Family $ip
+  foreach ($r in @($routes)) {
+    if (-not $r) { continue }
+    $dest = [string]$r.destination
+    if ((Get-Family $dest) -ne $family) { continue }
+    if (-not (Test-IPInCidr $ip $dest)) { continue }
+    $prefix = 0
+    [void][int]::TryParse(($dest.Split("/")[1]), [ref]$prefix)
+    if ($prefix -gt $bestPrefix -or ($prefix -eq $bestPrefix -and [int]$r.metric -lt $bestMetric)) {
+      $best = $r
+      $bestPrefix = $prefix
+      $bestMetric = [int]$r.metric
+    }
+  }
+  return $best
+}
+
 function Invoke-RuleApplyTransaction($state) {
   $beforeRulesJson = ($state.rules | ConvertTo-Json -Depth 8)
   $beforeManaged = @($state.managedRoutes)
@@ -854,6 +970,7 @@ function Invoke-RuleApplyTransaction($state) {
     if ($rule.matchType -eq "cidr") {
       $targets = @([string]$rule.match)
     } else {
+      Add-Step "Resolve-DnsName -Name $($rule.match) -Type A"
       $records = @(Resolve-DomainRecords ([string]$rule.match))
       foreach ($rec in $records) {
         $resolvedIps += [string]$rec.ip
@@ -913,6 +1030,7 @@ function Invoke-RuleRefresh($state) {
   $changed = @(); $errors = @()
   foreach ($rule in @($state.rules)) {
     if (-not $rule -or -not [bool]$rule.enabled -or $rule.matchType -ne "domain") { continue }
+    Add-Step "Resolve-DnsName -Name $($rule.match) -Type A"
     $records = @(Resolve-DomainRecords ([string]$rule.match))
     $ips = @($records | ForEach-Object { [string]$_.ip } | Sort-Object -Unique)
     $oldIps = @(@($rule.resolvedIps) | Where-Object { $_ } | Sort-Object -Unique)
@@ -990,14 +1108,74 @@ function Cmd-Rules {
       }
       $state.rules = @($state.rules) + $rule
       Write-State $state
-      Write-Audit "rules.add" "id=$ruleId matchType=$mt match=$Match if=$ifIndex metric=$ruleMetric"
+      Write-Audit "rules.add" "id=$ruleId matchType=$mt match=$Match if=$ifIndex metric=$ruleMetric" "netroute.cmd rules add -Name $(Format-CliArg $rule.name) -MatchType $mt -Match $(Format-CliArg $Match) -InterfaceIndex $ifIndex -NextHop $(Format-CliArg $NextHop) -Metric $ruleMetric"
+      Emit @{ ok = $true; rule = $rule; rules = @($state.rules); conflicts = (Get-RuleConflicts $state) }
+      return
+    }
+    "update" {
+      if ([string]::IsNullOrWhiteSpace($Id)) { Fail "-Id is required." }
+      $ruleId = $Id.Trim()
+      $rules = @($state.rules)
+      $ruleIdx = -1
+      for ($i = 0; $i -lt $rules.Count; $i++) { if ($rules[$i] -and [string]$rules[$i].id -eq $ruleId) { $ruleIdx = $i; break } }
+      if ($ruleIdx -lt 0) { Fail "Rule not found: $ruleId" }
+      $rule = $rules[$ruleIdx]
+      $mt = [string]$rule.matchType
+      if (-not [string]::IsNullOrWhiteSpace($MatchType)) {
+        $mt = $MatchType.ToLowerInvariant()
+        if ($mt -ne "cidr" -and $mt -ne "domain") { Fail "MatchType must be 'cidr' or 'domain'." }
+      }
+      $matchValue = [string]$rule.match
+      if (-not [string]::IsNullOrWhiteSpace($Match)) { $matchValue = $Match.Trim() }
+      if ([string]::IsNullOrWhiteSpace($matchValue)) { Fail "-Match is required." }
+      if ($mt -eq "cidr") { $matchValue = Validate-Cidr $matchValue }
+      if ([string]::IsNullOrWhiteSpace($InterfaceIndex)) { Fail "-InterfaceIndex is required." }
+      $ifIndex = 0
+      if (-not [int]::TryParse($InterfaceIndex, [ref]$ifIndex)) { Fail "Invalid interface index: $InterfaceIndex" }
+      $ruleMetric = [int]$rule.metric
+      if (-not [string]::IsNullOrWhiteSpace($Metric)) {
+        if (-not [int]::TryParse($Metric, [ref]$ruleMetric) -or $ruleMetric -lt 0 -or $ruleMetric -gt 65535) { Fail "Invalid metric: $Metric" }
+      }
+      $removedRoutes = 0
+      if (Test-Admin) {
+        foreach ($key in @($rule.applied)) {
+          if (-not $key) { continue }
+          $parts = ([string]$key).Split("|")
+          if ($parts.Count -ge 3) {
+            try { $removedRoutes += Remove-RouteInternal $parts[0] ([int]$parts[1]) $parts[2] $false $state $false $true } catch {}
+          }
+        }
+      }
+      $rule.applied = @()
+      if ($mt -ne [string]$rule.matchType -or $matchValue -ne [string]$rule.match) {
+        # The old DNS answers belong to the old match; drop them until the next apply/refresh.
+        $rule.resolvedIps = @()
+        $rule.lastTtl = 0
+        $rule.lastResolvedAt = ""
+      }
+      if (-not [string]::IsNullOrWhiteSpace($Name)) { $rule.name = $Name }
+      $rule.matchType = $mt
+      $rule.match = $matchValue
+      $rule.interfaceIndex = $ifIndex
+      $rule.interfaceAlias = (Get-AdapterAlias $ifIndex)
+      $rule.interfaceGuid = (Get-AdapterGuid $ifIndex)
+      if ($script:BoundParams.ContainsKey("NextHop")) { $rule.nextHop = $NextHop }
+      $rule.metric = $ruleMetric
+      $rules[$ruleIdx] = $rule
+      $state.rules = @($rules)
+      Write-State $state
+      Write-Audit "rules.update" "id=$ruleId name=$($rule.name) matchType=$mt match=$matchValue if=$ifIndex metric=$ruleMetric removedRoutes=$removedRoutes" "netroute.cmd rules update -Id $ruleId -Name $(Format-CliArg $rule.name) -MatchType $mt -Match $(Format-CliArg $matchValue) -InterfaceIndex $ifIndex -NextHop $(Format-CliArg $rule.nextHop) -Metric $ruleMetric"
       Emit @{ ok = $true; rule = $rule; rules = @($state.rules); conflicts = (Get-RuleConflicts $state) }
       return
     }
     "delete" {
       if ([string]::IsNullOrWhiteSpace($Id)) { Fail "-Id is required." }
-      $target = $state.rules | Where-Object { $_.id -eq $Id } | Select-Object -First 1
-      if (-not $target) { Fail "Rule not found: $Id" }
+      $ruleId = $Id.Trim()
+      $target = $state.rules | Where-Object { $_ -and [string]$_.id -eq $ruleId } | Select-Object -First 1
+      if (-not $target) {
+        Emit @{ ok = $true; removedRoutes = 0; missing = $true; rules = @($state.rules); conflicts = (Get-RuleConflicts $state) }
+        return
+      }
       $removedRoutes = 0
       if (Test-Admin) {
         foreach ($key in @($target.applied)) {
@@ -1008,10 +1186,10 @@ function Cmd-Rules {
           }
         }
       }
-      $state.rules = @($state.rules | Where-Object { $_.id -ne $Id })
+      $state.rules = @($state.rules | Where-Object { $_ -and [string]$_.id -ne $ruleId })
       Write-State $state
-      Write-Audit "rules.delete" "id=$Id removedRoutes=$removedRoutes"
-      Emit @{ ok = $true; removedRoutes = $removedRoutes; rules = @($state.rules); conflicts = (Get-RuleConflicts $state) }
+      Write-Audit "rules.delete" "id=$ruleId removedRoutes=$removedRoutes" "netroute.cmd rules delete -Id $ruleId"
+      Emit @{ ok = $true; removedRoutes = $removedRoutes; missing = $false; rules = @($state.rules); conflicts = (Get-RuleConflicts $state) }
       return
     }
     "toggle" {
@@ -1021,8 +1199,88 @@ function Cmd-Rules {
       $target.enabled = -not [bool]$target.enabled
       $state.rules = @($state.rules | ForEach-Object { if ($_.id -eq $Id) { $target } else { $_ } })
       Write-State $state
-      Write-Audit "rules.toggle" "id=$Id enabled=$($target.enabled)"
+      Write-Audit "rules.toggle" "id=$Id enabled=$($target.enabled)" "netroute.cmd rules toggle -Id $Id"
       Emit @{ ok = $true; rule = $target; rules = @($state.rules) }
+      return
+    }
+    "test" {
+      # Read-only: needs no admin rights and never touches the state file.
+      if ([string]::IsNullOrWhiteSpace($Target)) { Fail "-Target is required (a domain name or an IP address)." }
+      $testTarget = $Target.Trim()
+      $parsedAddress = $null
+      $isDomain = -not [System.Net.IPAddress]::TryParse($testTarget, [ref]$parsedAddress)
+      $records = @()
+      if ($isDomain) {
+        $records = @(Resolve-DomainRecords $testTarget)
+      } else {
+        $records = @([pscustomobject]@{ ip = $testTarget; ttl = 0 })
+      }
+      $testIps = @($records | ForEach-Object { [string]$_.ip })
+      $allRules = @($state.rules)
+      $matches = @()
+      for ($i = 0; $i -lt $allRules.Count; $i++) {
+        $rule = $allRules[$i]
+        if (-not $rule -or -not [bool]$rule.enabled) { continue }
+        $hit = $false
+        if ([string]$rule.matchType -eq "domain") {
+          $pattern = ([string]$rule.match).ToLowerInvariant()
+          if ($isDomain) {
+            $lowered = $testTarget.ToLowerInvariant()
+            $hit = ($lowered -eq $pattern) -or $lowered.EndsWith("." + $pattern)
+          } else {
+            foreach ($known in @($rule.resolvedIps)) { if ([string]$known -eq $testTarget) { $hit = $true; break } }
+          }
+        } else {
+          foreach ($ip in $testIps) { if (Test-IPInCidr $ip ([string]$rule.match)) { $hit = $true; break } }
+        }
+        if ($hit) {
+          $matches += [pscustomobject]@{
+            ruleId         = [string]$rule.id
+            name           = [string]$rule.name
+            matchType      = [string]$rule.matchType
+            match          = [string]$rule.match
+            interfaceIndex = [int]$rule.interfaceIndex
+            interfaceAlias = [string]$rule.interfaceAlias
+            nextHop        = [string]$rule.nextHop
+            metric         = [int]$rule.metric
+            priority       = ($i + 1)
+            applied        = @($rule.applied)
+          }
+        }
+      }
+      $routeTable = @(Get-RouteList $state)
+      $ipRoutes = @()
+      foreach ($rec in $records) {
+        $ip = [string]$rec.ip
+        $best = Get-WinningRoute $ip $routeTable
+        $ipRoutes += [pscustomobject]@{
+          ip             = $ip
+          ttl            = [int]$rec.ttl
+          destination    = $(if ($best) { [string]$best.destination } else { $null })
+          interfaceIndex = $(if ($best) { [int]$best.interfaceIndex } else { $null })
+          interfaceAlias = $(if ($best) { [string]$best.interfaceAlias } else { "" })
+          nextHop        = $(if ($best) { [string]$best.nextHop } else { "" })
+          metric         = $(if ($best) { [int]$best.metric } else { $null })
+          protocol       = $(if ($best) { [string]$best.protocol } else { "" })
+        }
+      }
+      $first = $(if ($matches.Count -gt 0) { $matches[0] } else { $null })
+      $effective = $false
+      if ($first -and $ipRoutes.Count -gt 0) {
+        $effective = $true
+        foreach ($entry in $ipRoutes) {
+          if ($null -eq $entry.interfaceIndex -or [int]$entry.interfaceIndex -ne [int]$first.interfaceIndex) { $effective = $false; break }
+        }
+      }
+      Emit @{ ok = $true; result = [pscustomobject]@{
+        target      = $testTarget
+        isDomain    = $isDomain
+        resolvedIps = @($records)
+        matched     = $first
+        matches     = @($matches)
+        ipRoutes    = @($ipRoutes)
+        effective   = $effective
+      } }
       return
     }
     "reorder" {
@@ -1037,7 +1295,7 @@ function Cmd-Rules {
       $tmp = $rules[$idx]; $rules[$idx] = $rules[$swap]; $rules[$swap] = $tmp
       $state.rules = @($rules)
       Write-State $state
-      Write-Audit "rules.reorder" "id=$Id direction=$Direction"
+      Write-Audit "rules.reorder" "id=$Id direction=$Direction" "netroute.cmd rules reorder -Id $Id -Direction $Direction"
       Emit @{ ok = $true; rules = @($state.rules); conflicts = (Get-RuleConflicts $state) }
       return
     }
@@ -1045,7 +1303,7 @@ function Cmd-Rules {
       Require-Admin
       $result = Invoke-RuleApplyTransaction $state
       Write-State $state
-      Write-Audit "rules.apply" "success=$($result.success) rolledBack=$($result.rolledBack) applied=$(@($result.applied).Count) errors=$(@($result.errors).Count)"
+      Write-Audit "rules.apply" "success=$($result.success) rolledBack=$($result.rolledBack) applied=$(@($result.applied).Count) errors=$(@($result.errors).Count)" "netroute.cmd rules apply"
       Emit @{ ok = $true; success = $result.success; rolledBack = $result.rolledBack; applied = @($result.applied); errors = @($result.errors); diff = @($result.diff); rules = @($state.rules); conflicts = (Get-RuleConflicts $state) }
       return
     }
@@ -1053,7 +1311,7 @@ function Cmd-Rules {
       Require-Admin
       $result = Invoke-RuleRefresh $state
       Write-State $state
-      Write-Audit "rules.refresh" "changed=$(@($result.changed).Count) errors=$(@($result.errors).Count)"
+      Write-Audit "rules.refresh" "changed=$(@($result.changed).Count) errors=$(@($result.errors).Count)" "netroute.cmd rules refresh"
       Emit @{ ok = $true; changed = @($result.changed); errors = @($result.errors); rules = @($state.rules) }
       return
     }
@@ -1072,11 +1330,11 @@ function Cmd-Rules {
       }
       foreach ($rule in @($state.rules)) { $rule.applied = @() }
       Write-State $state
-      Write-Audit "rules.clear" "removedRoutes=$removed"
+      Write-Audit "rules.clear" "removedRoutes=$removed" "netroute.cmd rules clear"
       Emit @{ ok = $true; removedRoutes = $removed; rules = @($state.rules); conflicts = (Get-RuleConflicts $state) }
       return
     }
-    default { Fail "Unknown rules action '$Action'. Use list|add|delete|toggle|reorder|apply|refresh|clear." }
+    default { Fail "Unknown rules action '$Action'. Use list|add|update|delete|toggle|reorder|apply|refresh|clear|test." }
   }
 }
 
@@ -1201,6 +1459,7 @@ function Cmd-Lock {
         at = (Get-Date).ToString("o"); ok = $true; lockedCount = @($state.lockedRoutes).Count; relocked = 0; errors = 0; message = "已锁定 $dest"
       }
       Write-State $state
+      Write-Audit "lock.add" "dest=$dest if=$ifIndex nextHop=$nh metric=$metricValue persistent=$isPersistent" "netroute.cmd lock add -Destination $dest -InterfaceIndex $ifIndex -NextHop $nh -Metric $metricValue -Persistent $(if ($isPersistent) { 1 } else { 0 })"
       Emit @{ ok = $true; locked = @($state.lockedRoutes); entry = $entry; status = $state.lockStatus }
       return
     }
@@ -1224,6 +1483,7 @@ function Cmd-Lock {
       $state.lockedRoutes = @($kept)
       if (@($state.lockedRoutes).Count -eq 0) { $state.lockStatus = $null }
       Write-State $state
+      Write-Audit "lock.remove" "dest=$dest if=$ifIndex nextHop=$nh removed=$($before - @($state.lockedRoutes).Count)" "netroute.cmd lock remove -Destination $dest -InterfaceIndex $ifIndex -NextHop $nh"
       Emit @{ ok = $true; removed = ($before - @($state.lockedRoutes).Count); locked = @($state.lockedRoutes); status = $state.lockStatus }
       return
     }
@@ -1231,6 +1491,7 @@ function Cmd-Lock {
       Require-Admin
       $result = Invoke-LockReconcile $state
       Write-State $state
+      Write-Audit "lock.reconcile" "ok=$($result.ok) relocked=$(@($result.relocked).Count) errors=$(@($result.errors).Count)" "netroute.cmd lock reconcile"
       Emit @{ ok = $true; result = $result; locked = @($state.lockedRoutes); status = $state.lockStatus }
       return
     }
@@ -1256,8 +1517,12 @@ function Cmd-Lock {
             [Console]::Out.Flush()
             break
           }
+          $beforeLocks = @($state.lockedRoutes | Where-Object { $_ } | ForEach-Object {
+            "$($_.key)|$($_.interfaceIndex)|$($_.metric)|$($_.lastResult)|$($_.lastError)"
+          })
           $res = Invoke-LockReconcile $state
           $tick++
+          $refresh = $null
           if ($tick % 15 -eq 0) {
             $hasDomain = @($state.rules | Where-Object { $_ -and $_.enabled -and $_.matchType -eq "domain" }).Count -gt 0
             if ($hasDomain) {
@@ -1268,7 +1533,45 @@ function Cmd-Lock {
               }
             }
           }
-          Write-State $state
+          # The GUI writes the same state file; only persist when this tick changed something,
+          # and then merge into a fresh read so concurrent rule/route edits are never clobbered.
+          $afterLocks = @($state.lockedRoutes | Where-Object { $_ } | ForEach-Object {
+            "$($_.key)|$($_.interfaceIndex)|$($_.metric)|$($_.lastResult)|$($_.lastError)"
+          })
+          $lockChanged = (($beforeLocks -join ";") -ne ($afterLocks -join ";")) -or (@($res.relocked).Count -gt 0) -or (@($res.errors).Count -gt 0)
+          $changedRules = @()
+          if ($refresh) { $changedRules = @($refresh.changed) }
+          if ($lockChanged -or $changedRules.Count -gt 0) {
+            $fresh = Read-State
+            if (@($fresh.lockedRoutes).Count -gt 0) {
+              $touched = @{}
+              foreach ($l in @($state.lockedRoutes)) { if ($l) { $touched[[string]$l.key] = $l } }
+              foreach ($f in @($fresh.lockedRoutes)) {
+                if (-not $f) { continue }
+                $src = $touched[[string]$f.key]
+                if (-not $src) { continue }
+                $f.interfaceIndex = $src.interfaceIndex
+                $f.interfaceAlias = $src.interfaceAlias
+                $f.interfaceGuid = $src.interfaceGuid
+                $f.lastResult = $src.lastResult
+                $f.lastError = $src.lastError
+                $f.lastCheckedAt = $src.lastCheckedAt
+              }
+              $fresh.lockStatus = $state.lockStatus
+              foreach ($c in $changedRules) {
+                $srcRule = @($state.rules) | Where-Object { $_ -and [string]$_.id -eq [string]$c.ruleId } | Select-Object -First 1
+                if (-not $srcRule) { continue }
+                foreach ($target in @($fresh.rules)) {
+                  if (-not $target -or [string]$target.id -ne [string]$c.ruleId) { continue }
+                  $target.applied = @($srcRule.applied)
+                  $target.resolvedIps = @($srcRule.resolvedIps)
+                  $target.lastTtl = $srcRule.lastTtl
+                  $target.lastResolvedAt = $srcRule.lastResolvedAt
+                }
+              }
+              Write-State $fresh
+            }
+          }
           foreach ($r in @($res.relocked)) {
             [Console]::Out.WriteLine((@{ type = "relocked"; destination = $r.destination; interfaceIndex = $r.interfaceIndex; nextHop = $r.nextHop; metric = $r.metric; reason = $r.reason; message = "已重新锁定 $($r.destination)"; at = (Get-Date).ToString("o") } | ConvertTo-Json -Compress))
             [Console]::Out.Flush()

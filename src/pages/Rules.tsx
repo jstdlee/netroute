@@ -1,7 +1,7 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { Button, IconButton } from "../ui/Button";
-import { Card } from "../ui/Card";
+import { Card, SectionTitle } from "../ui/Card";
 import { Badge } from "../ui/Badge";
 import { Field } from "../ui/Field";
 import { Select } from "../ui/Select";
@@ -24,7 +24,10 @@ import {
   removeRule,
   reorderRuleAction,
   ruleConflicts,
+  ruleTestResult,
+  runRuleTest,
   toggleRuleById,
+  updateRuleAction,
 } from "../store";
 import { parseDestination } from "../netmask";
 import type { BindRule } from "../types";
@@ -42,6 +45,8 @@ function validMatch(type: "cidr" | "domain", value: string): string | null {
 
 export function Rules() {
   const formOpen = signal(false);
+  const editing = signal<BindRule | null>(null);
+  const testTarget = signal("");
   const name = signal("");
   const matchType = signal<"cidr" | "domain">("domain");
   const match = signal("");
@@ -59,6 +64,7 @@ export function Rules() {
   const isConflicting = (id: string) => ruleConflicts().some((c) => c.ruleIds.includes(id));
 
   function openCreate() {
+    editing.set(null);
     name.set("");
     matchType.set("domain");
     match.set("");
@@ -66,6 +72,18 @@ export function Rules() {
     interfaceIndex.set(firstUp ? String(firstUp.id) : null);
     nextHop.set("");
     metric.set("10");
+    formError.set(null);
+    formOpen.set(true);
+  }
+
+  function openEdit(rule: BindRule) {
+    editing.set(rule);
+    name.set(rule.name);
+    matchType.set(rule.matchType);
+    match.set(rule.match);
+    interfaceIndex.set(String(rule.interfaceIndex));
+    nextHop.set(rule.nextHop);
+    metric.set(String(rule.metric));
     formError.set(null);
     formOpen.set(true);
   }
@@ -87,14 +105,16 @@ export function Rules() {
     }
     formError.set(null);
     const normalizedMatch = matchType() === "cidr" ? parseDestination(match()).cidr : match().trim();
-    const ok = await createRule({
+    const input = {
       name: name().trim(),
       matchType: matchType(),
       match: normalizedMatch,
       interfaceIndex: Number(interfaceIndex()),
       nextHop: nextHop().trim(),
       metric: metricNumber,
-    });
+    };
+    const current = editing();
+    const ok = current ? await updateRuleAction(current.id, input) : await createRule(input);
     if (ok) formOpen.set(false);
   }
 
@@ -188,11 +208,88 @@ export function Rules() {
       </If>
 
       <If when={!(isLoading() && allRules().length === 0)}>
-        <If
-          when={allRules().length === 0}
-          else={
-            <View class="flex-1 overflow-hidden">
-              <Scroll class="flex-1" contentClass="gap-3 pb-4">
+        <View class="flex-1 overflow-hidden">
+          <Scroll class="flex-1" contentClass="gap-3 pb-4">
+            <Card class="gap-3">
+              <SectionTitle
+                title="规则测试"
+                subtitle="输入域名或 IP，查看解析结果、命中的规则以及当前实际生效的路由（只读，不需要管理员权限）"
+              />
+              <View class="flex-row items-end gap-2">
+                <View class="flex-1">
+                  <Field
+                    label="目标（域名或 IP）"
+                    value={testTarget()}
+                    onChange={(value) => testTarget.set(value)}
+                    placeholder="例如 api.openai.com 或 104.18.6.192"
+                    monospace={true}
+                    onSubmit={() => void runRuleTest(testTarget())}
+                    testID="rule-test-target"
+                  />
+                </View>
+                <Button
+                  label="测试"
+                  icon="play"
+                  variant="outline"
+                  disabled={!!busyLabel() || !testTarget().trim()}
+                  loading={!!busyLabel()}
+                  onPress={() => void runRuleTest(testTarget())}
+                  testID="rule-test-run"
+                />
+              </View>
+              <If when={ruleTestResult()}>
+                {(result) => (
+                  <View class="gap-2 rounded-(--radius-control) bg-secondary p-3">
+                    <View class="flex-row flex-wrap items-center gap-2">
+                      <Badge label={result().isDomain ? "域名" : "IP"} tone={result().isDomain ? "info" : "primary"} />
+                      <Text class="font-mono text-sm font-semibold text-foreground">{result().target}</Text>
+                      <If when={!result().matched}>
+                        <Badge label="没有规则命中" tone="neutral" />
+                      </If>
+                      <If when={!!result().matched && result().effective}>
+                        <Badge label="已生效" tone="success" />
+                      </If>
+                      <If when={!!result().matched && !result().effective}>
+                        <Badge label="规则命中但尚未应用（点「应用规则」）" tone="warning" />
+                      </If>
+                    </View>
+                    <If when={result().resolvedIps.length > 0} else={<Text class="text-xs text-muted-foreground">未解析到任何 IP。</Text>}>
+                      <Each of={result().ipRoutes} key={(route) => route.ip}>
+                        {(route) => (
+                          <View class="flex-row flex-wrap items-center gap-2 rounded-(--radius-inset) bg-card px-2 py-1.5">
+                            <Text class="w-40 shrink-0 font-mono text-xs text-foreground">{route().ip}</Text>
+                            <Text class="w-16 shrink-0 text-xs text-muted-foreground">
+                              {route().ttl > 0 ? `TTL ${route().ttl}s` : "TTL —"}
+                            </Text>
+                            <If when={!!route().destination} else={<Text class="text-xs text-destructive">当前没有匹配的路由</Text>}>
+                              <Text class="text-xs text-muted-foreground">网卡</Text>
+                              <Text class="text-xs font-medium text-foreground">
+                                {route().interfaceAlias || `#${route().interfaceIndex}`} (#{route().interfaceIndex})
+                              </Text>
+                              <Text class="text-xs text-muted-foreground">下一跳</Text>
+                              <Text class="font-mono text-xs text-foreground">{route().nextHop}</Text>
+                              <Text class="text-xs text-muted-foreground">前缀</Text>
+                              <Text class="font-mono text-xs text-foreground">{route().destination}</Text>
+                            </If>
+                          </View>
+                        )}
+                      </Each>
+                    </If>
+                    <If when={result().matched}>
+                      {(matched) => (
+                        <Text class="text-xs text-muted-foreground">
+                          命中规则 #{matched().priority}「{matched().name}」（{matched().matchType === "cidr" ? "网段" : "域名"}{" "}
+                          {matched().match} → {matched().interfaceAlias || `#${matched().interfaceIndex}`}），共 {result().matches.length} 条规则匹配。
+                        </Text>
+                      )}
+                    </If>
+                  </View>
+                )}
+              </If>
+            </Card>
+            <If
+              when={allRules().length === 0}
+              else={
                 <Each of={allRules()} key={(rule) => rule.id}>
                   {(rule, index) => (
                     <Card class="gap-3">
@@ -239,6 +336,13 @@ export function Rules() {
                         </View>
                         <View class="flex-row items-center gap-1">
                           <IconButton
+                            icon="edit"
+                            label={`编辑规则 ${rule().name}`}
+                            variant="outline"
+                            size="sm"
+                            onPress={() => openEdit(rule())}
+                          />
+                          <IconButton
                             icon="chevronUp"
                             label={`上移规则 ${rule().name}`}
                             variant="outline"
@@ -272,8 +376,8 @@ export function Rules() {
                           <Text class="text-xs text-muted-foreground">metric</Text>
                           <Text class="font-mono text-xs text-foreground">{rule().metric}</Text>
                         </View>
-                        <View class="w-24 shrink-0 gap-0.5">
-                          <Text class="text-xs text-muted-foreground">TTL / 解析</Text>
+                        <View class="w-32 shrink-0 gap-0.5">
+                          <Text class="text-xs text-muted-foreground">TTL / 最近解析</Text>
                           <Text class="font-mono text-xs text-foreground">
                             {rule().matchType === "domain"
                               ? rule().resolvedIps.length > 0
@@ -281,40 +385,66 @@ export function Rules() {
                                 : "未解析"
                               : "—"}
                           </Text>
+                          <If when={!!rule().lastResolvedAt}>
+                            <Text class="font-mono text-xs text-muted-foreground">
+                              {rule().lastResolvedAt.slice(0, 19).replace("T", " ")}
+                            </Text>
+                          </If>
                         </View>
                         <View class="min-w-0 flex-1 gap-0.5">
-                          <Text class="text-xs text-muted-foreground">说明</Text>
                           <Text class="text-xs text-muted-foreground">
-                            {rule().matchType === "domain"
-                              ? "应用/刷新时解析 A/AAAA 并逐 IP 添加主机路由；DNS 变化后自动重建"
-                              : "按该网段直接添加指向所选网卡的路由；优先级越高 metric 越低"}
+                            {rule().matchType === "domain" ? "已解析 IP" : "说明"}
                           </Text>
+                          <If
+                            when={rule().matchType === "domain" && rule().resolvedIps.length > 0}
+                            else={
+                              <Text class="text-xs text-muted-foreground">
+                                {rule().matchType === "domain"
+                                  ? "尚未解析，点「应用规则」或「刷新域名」后显示 A/AAAA 记录"
+                                  : "按该网段直接添加指向所选网卡的路由；优先级越高 metric 越低"}
+                              </Text>
+                            }
+                          >
+                            <View class="flex-row flex-wrap items-center gap-1.5">
+                              <Each of={rule().resolvedIps} key={(ip) => ip}>
+                                {(ip) => (
+                                  <Text class="rounded-(--radius-inset) bg-secondary px-1.5 py-0.5 font-mono text-xs text-foreground">
+                                    {ip()}
+                                  </Text>
+                                )}
+                              </Each>
+                            </View>
+                          </If>
                         </View>
                       </View>
                     </Card>
                   )}
                 </Each>
-              </Scroll>
-            </View>
-          }
-        >
-          <Empty icon="shield" title="还没有绑定规则" description="新建一条规则，把指定网段或域名固定到某张网卡。">
-            <Button label="新增规则" icon="plus" onPress={openCreate} />
-          </Empty>
-        </If>
+              }
+            >
+              <Empty icon="shield" title="还没有绑定规则" description="新建一条规则，把指定网段或域名固定到某张网卡。">
+                <Button label="新增规则" icon="plus" onPress={openCreate} />
+              </Empty>
+            </If>
+          </Scroll>
+        </View>
       </If>
 
       <Dialog
         open={formOpen()}
         onOpenChange={(open) => formOpen.set(open)}
-        title="新增绑定规则"
-        subtitle="把匹配的流量固定到指定出口网卡；新规则追加到列表末尾"
+        title={editing() ? "编辑绑定规则" : "新增绑定规则"}
+        subtitle={
+          editing()
+            ? "修改后该规则已下发的托管路由会被清除，需要重新点「应用规则」"
+            : "把匹配的流量固定到指定出口网卡；新规则追加到列表末尾"
+        }
         testID="rule-dialog"
         footer={
           <View class="flex-row items-center gap-2">
             <Button label="取消" variant="ghost" onPress={() => formOpen.set(false)} />
             <Button
-              label="保存规则"
+              label={editing() ? "保存修改" : "保存规则"}
               icon="check"
               disabled={!!busyLabel()}
               loading={!!busyLabel()}

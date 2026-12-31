@@ -18,6 +18,9 @@ import type {
   RouteEntry,
   RouteInput,
   RuleInput,
+  RuleTestMatch,
+  RuleTestResult,
+  RuleTestRoute,
 } from "./types";
 import { parseDestination } from "./netmask";
 
@@ -28,10 +31,11 @@ export const isWindows = process.platform === "windows" && !forceDemo;
 export const runtimeLabel = () =>
   isWindows ? "Windows 原生 · PowerShell 核心" : forceDemo ? "演示模式 · CI 测试" : "演示模式 · 非 Windows 预览";
 
-export interface PendingAction {
+/** One mutating core operation: its key, its human label and its exact core CLI args. */
+export interface CoreOp {
   key: string;
   label: string;
-  payload?: any;
+  args: string[];
 }
 
 export function isAdminRequiredError(error: unknown): boolean {
@@ -44,56 +48,213 @@ function adminRequiredError(): Error {
   return error;
 }
 
-function pendingActionPath(): string | null {
-  return process.dataDir ? `${process.dataDir}/pending-action.json` : null;
+// ---------------------------------------------------------------------------
+// Core CLI arguments. Each mutating action is described once, so a normal run and
+// an elevated (UAC) run send the core exactly the same arguments.
+// ---------------------------------------------------------------------------
+
+const onOff = (value: boolean) => (value ? "1" : "0");
+
+export function routeAddArgs(input: RouteInput): string[] {
+  return [
+    "-Command", "routes", "-Action", "add",
+    "-Destination", input.destination.trim(),
+    "-InterfaceIndex", String(input.interfaceIndex),
+    "-NextHop", input.nextHop.trim(),
+    "-Metric", String(input.metric),
+    "-Persistent", onOff(input.persistent),
+  ];
 }
 
-/** Reads and removes the action saved before an elevated relaunch. */
-export async function takePendingAction(): Promise<PendingAction | null> {
-  const file = pendingActionPath();
-  if (!file) return null;
-  try {
-    const text = await fs.readFile(file, "utf8");
-    try {
-      await fs.unlink(file);
-    } catch {}
-    const parsed = JSON.parse(text);
-    if (parsed && typeof parsed.key === "string" && typeof parsed.label === "string") {
-      return parsed as PendingAction;
+export function routeUpdateArgs(oldRoute: RouteEntry, input: RouteInput): string[] {
+  return [
+    "-Command", "routes", "-Action", "update",
+    "-OldDestination", oldRoute.destination,
+    "-OldInterfaceIndex", String(oldRoute.interfaceIndex),
+    "-OldNextHop", oldRoute.nextHop,
+    "-Destination", input.destination.trim(),
+    "-InterfaceIndex", String(input.interfaceIndex),
+    "-NextHop", input.nextHop.trim(),
+    "-Metric", String(input.metric),
+    "-Persistent", onOff(input.persistent),
+  ];
+}
+
+export function routeDeleteArgs(route: RouteEntry, force = false): string[] {
+  return [
+    "-Command", "routes", "-Action", "delete",
+    "-Destination", route.destination,
+    "-InterfaceIndex", String(route.interfaceIndex),
+    "-NextHop", route.nextHop,
+    "-Persistent", onOff(route.persistent),
+    ...(force ? ["-Force"] : []),
+  ];
+}
+
+export function adapterMetricArgs(
+  interfaceIndex: number,
+  metric: number | null,
+  family: "IPv4" | "IPv6" | "Both",
+): string[] {
+  const args = ["-Command", "adapters", "-Action", "set-metric", "-InterfaceIndex", String(interfaceIndex), "-Family", family];
+  if (metric === null) args.push("-Automatic", "1");
+  else args.push("-Metric", String(metric));
+  return args;
+}
+
+export function adapterDnsArgs(interfaceIndex: number, dns: string[], suffix: string): string[] {
+  return [
+    "-Command", "adapters", "-Action", "set-dns",
+    "-InterfaceIndex", String(interfaceIndex),
+    "-Dns", dns.join(","),
+    "-Suffix", suffix,
+  ];
+}
+
+export function rulesApplyArgs(): string[] {
+  return ["-Command", "rules", "-Action", "apply"];
+}
+
+export function rulesRefreshArgs(): string[] {
+  return ["-Command", "rules", "-Action", "refresh"];
+}
+
+export function rulesClearArgs(): string[] {
+  return ["-Command", "rules", "-Action", "clear"];
+}
+
+export function rulesUpdateArgs(id: string, input: RuleInput): string[] {
+  return [
+    "-Command", "rules", "-Action", "update",
+    "-Id", id,
+    "-Name", input.name.trim() || input.match.trim(),
+    "-MatchType", input.matchType,
+    "-Match", input.match.trim(),
+    "-InterfaceIndex", String(input.interfaceIndex),
+    "-NextHop", input.nextHop.trim(),
+    "-Metric", String(input.metric),
+  ];
+}
+
+export function rulesDeleteArgs(id: string): string[] {
+  return ["-Command", "rules", "-Action", "delete", "-Id", id];
+}
+
+export function lockAddArgs(route: RouteEntry): string[] {
+  return [
+    "-Command", "lock", "-Action", "add",
+    "-Destination", route.destination,
+    "-InterfaceIndex", String(route.interfaceIndex),
+    "-NextHop", route.nextHop,
+    "-Metric", String(route.metric),
+    "-Persistent", onOff(route.persistent),
+  ];
+}
+
+export function lockRemoveArgs(route: RouteEntry): string[] {
+  return [
+    "-Command", "lock", "-Action", "remove",
+    "-Destination", route.destination,
+    "-InterfaceIndex", String(route.interfaceIndex),
+    "-NextHop", route.nextHop,
+  ];
+}
+
+export function lockReconcileArgs(): string[] {
+  return ["-Command", "lock", "-Action", "reconcile"];
+}
+
+export function snapshotRestoreArgs(): string[] {
+  return ["-Command", "routes", "-Action", "restore"];
+}
+
+// ---------------------------------------------------------------------------
+// Single-operation elevation: one UAC prompt runs exactly one core command and
+// writes its JSON result to a file the (non-elevated) app can read back.
+// ---------------------------------------------------------------------------
+
+function elevatedResultPath(): string | null {
+  return process.dataDir ? `${process.dataDir}/elevated-result.json` : null;
+}
+
+function quoteArg(value: string): string {
+  // The elevated powershell.exe parses its own command line: values must be double-quoted.
+  // (Single quotes stay part of the path/argument: `-File 'C:\x.ps1'` is not a valid path.)
+  return `"${value.replace(/"/g, '\\"')}"`;
+}
+
+/** Writes the launcher script that asks UAC for one elevated core run and waits for it. */
+export function buildElevateHelperScript(argLine: string): string {
+  // Single-quoted PowerShell literal: double quotes inside stay literal for the child process.
+  const literal = argLine.replace(/'/g, "''");
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '${literal}'`,
+    "exit $p.ExitCode",
+  ].join("\n");
+}
+
+/** Core switches that take no value (every other -Flag is followed by one value). */
+const CORE_SWITCHES = new Set(["-json", "-force"]);
+
+/** Builds the argument line handed to the elevated powershell.exe. */
+export function buildElevatedArgLine(script: string, args: string[], stateDir: string, resultFile: string): string {
+  const pieces = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", quoteArg(script)];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg.startsWith("-")) {
+      pieces.push(quoteArg(arg));
+      continue;
     }
-    return null;
-  } catch {
-    return null;
+    // Parameter names stay bare: PowerShell binds a quoted '-Name' as a positional argument,
+    // not as a parameter. Values are single-quoted (inner single quotes doubled).
+    pieces.push(arg);
+    if (CORE_SWITCHES.has(arg.toLowerCase())) continue;
+    const value = args[i + 1];
+    if (value === undefined) continue;
+    pieces.push(quoteArg(value));
+    i++;
   }
+  pieces.push("-StateDir", quoteArg(stateDir), "-ResultFile", quoteArg(resultFile), "-Json");
+  return pieces.join(" ");
 }
 
 /**
- * Saves the pending action and relaunches the packaged app elevated (UAC).
- * Demo mode simulates a successful elevation instead of launching a process.
+ * Runs one core operation elevated (UAC). The elevated child writes its JSON result to
+ * `<dataDir>/elevated-result.json`, which is parsed exactly like a normal run.
  */
-export async function relaunchElevated(pending: PendingAction): Promise<"relaunched" | "demo"> {
+export async function runCoreElevated(args: string[]): Promise<any> {
   if (!isWindows) {
+    // Demo mode has no UAC: grant admin for this op and replay it against the demo backend.
     demoAdmin = true;
-    return "demo";
+    return demoRunCore(args);
   }
-  const file = pendingActionPath();
-  if (!file) throw new Error("无法写入待执行动作文件（dataDir 不可用）");
-  await fs.writeFile(file, JSON.stringify(pending));
-  const script = [
-    "$ErrorActionPreference='Stop';",
-    "$me = Get-CimInstance Win32_Process -Filter \"ProcessId=$PID\";",
-    "$parent = Get-CimInstance Win32_Process -Filter \"ProcessId=$($me.ParentProcessId)\";",
-    "if (-not $parent) { throw 'parent process not found' };",
-    "$exe = $parent.ExecutablePath;",
-    "if (-not $exe) { $exe = (Get-Process -Id $parent.ProcessId).Path };",
-    "if (-not $exe) { throw 'cannot resolve executable path' };",
-    "Start-Process -FilePath $exe -Verb RunAs",
-  ].join(" ");
-  const res = await runPowerShell(["-NoProfile", "-NonInteractive", "-Command", script], 120000);
-  if (res.code !== 0) {
-    throw new Error((res.stderr || res.stdout || "提权请求失败").trim());
+  const script = await ensureCoreScript();
+  const stateDir = process.dataDir;
+  const out = elevatedResultPath();
+  if (!stateDir || !out) throw new Error("无法写入提权结果文件（dataDir 不可用）");
+  try {
+    await fs.unlink(out);
+  } catch {
+    // no stale result to clear
   }
-  return "relaunched";
+  const argLine = buildElevatedArgLine(script, args, stateDir, out);
+  const helper = `${stateDir}/elevate-helper.ps1`;
+  await fs.writeFile(helper, buildElevateHelperScript(argLine));
+  const res = await runPowerShell(
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", helper],
+    180000,
+  );
+  let text = "";
+  try {
+    text = await fs.readFile(out, "utf8");
+  } catch {
+    // the elevated run never wrote a result
+  }
+  if (text.trim()) return parseCorePayload(text, "提权执行失败");
+  const stderr = String(res.stderr || "").trim();
+  if (/cancel+ed|取消/i.test(stderr)) throw new Error("已取消管理员授权");
+  throw new Error(stderr || `提权执行失败（退出码 ${res.code ?? "未知"}）`);
 }
 
 // ---------------------------------------------------------------------------
@@ -133,11 +294,10 @@ async function ensureCoreScript(): Promise<string> {
   return scriptReady;
 }
 
-function parseJsonOutput(stdout: string, stderr: string, code: number | null | undefined): any {
-  const clean = stdout.replace(/^\uFEFF/, "").trim();
-  if (!clean) {
-    throw new Error(stderr.trim() || `PowerShell exited with code ${code ?? "unknown"}`);
-  }
+/** Parses a core JSON payload (stdout or the elevated result file) the same way. */
+export function parseCorePayload(raw: string, fallback: string): any {
+  const clean = raw.replace(/^\uFEFF/, "").trim();
+  if (!clean) throw new Error(fallback);
   let parsed: any;
   try {
     parsed = JSON.parse(clean);
@@ -152,10 +312,19 @@ function parseJsonOutput(stdout: string, stderr: string, code: number | null | u
   return parsed;
 }
 
+function parseJsonOutput(stdout: string, stderr: string, code: number | null | undefined): any {
+  return parseCorePayload(stdout, stderr.trim() || `PowerShell exited with code ${code ?? "unknown"}`);
+}
+
+/** Every core call gets the app's own -StateDir, so elevated and normal runs share one state file. */
+function withStateDir(args: string[]): string[] {
+  return process.dataDir ? [...args, "-StateDir", process.dataDir] : args;
+}
+
 async function runCore(args: string[]): Promise<any> {
   const script = await ensureCoreScript();
   const result = await runPowerShell(
-    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, ...args, "-Json"],
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, ...withStateDir(args), "-Json"],
     60000,
   );
   return parseJsonOutput(result.stdout, result.stderr, result.code);
@@ -356,8 +525,11 @@ const demoAudit: AuditEntry[] = [];
 // Demo-only: adding 192.0.2.0/24 (TEST-NET-1) simulates an operation that needs elevation.
 let demoAdmin = false;
 
-function demoLog(action: string, detail: string) {
-  demoAudit.push({ at: new Date().toISOString(), action, detail, admin: true });
+function demoLog(action: string, detail: string, command = "", steps: string[] = []) {
+  const entry: AuditEntry = { at: new Date().toISOString(), action, detail, admin: true };
+  if (command) entry.command = command;
+  if (steps.length > 0) entry.steps = steps;
+  demoAudit.push(entry);
   if (demoAudit.length > 100) demoAudit.splice(0, demoAudit.length - 100);
 }
 
@@ -394,11 +566,79 @@ function ipv4ToInt(ip: string): number | null {
   return value;
 }
 
+/** Expands an IPv6 address to 32 hex digits; null when it is not a valid IPv6 literal. */
+function ipv6Hex(ip: string): string | null {
+  const text = ip.trim().toLowerCase();
+  if (!text.includes(":")) return null;
+  const parts = text.split("::");
+  if (parts.length > 2) return null;
+  const head = parts[0] ? parts[0].split(":") : [];
+  const tail = parts.length === 2 && parts[1] ? parts[1].split(":") : [];
+  const filler = parts.length === 2 ? Math.max(0, 8 - head.length - tail.length) : 0;
+  const groups = [...head, ...Array(filler).fill("0"), ...tail];
+  if (groups.length !== 8) return null;
+  let out = "";
+  for (const group of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(group)) return null;
+    out += group.padStart(4, "0");
+  }
+  return out;
+}
+
+/** Demo-only prefix test (IPv4 exact, IPv6 nibble-aligned). */
+function ipInCidr(ip: string, cidr: string): boolean {
+  const [addr, prefixText] = cidr.split("/");
+  const prefix = Number(prefixText);
+  if (!Number.isInteger(prefix) || prefix < 0) return false;
+  if (cidr.includes(":")) {
+    const ipHex = ipv6Hex(ip);
+    const netHex = ipv6Hex(addr);
+    if (!ipHex || !netHex) return false;
+    const digits = Math.ceil(prefix / 4);
+    return ipHex.slice(0, digits) === netHex.slice(0, digits);
+  }
+  const ipInt = ipv4ToInt(ip);
+  const netInt = ipv4ToInt(addr);
+  if (ipInt === null || netInt === null) return false;
+  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+  return (ipInt & mask) >>> 0 === (netInt & mask) >>> 0;
+}
+
+function toResolved(target: string, route: RouteEntry): ResolvedRoute {
+  return {
+    target,
+    interfaceIndex: route.interfaceIndex,
+    interfaceAlias: route.interfaceAlias,
+    nextHop: route.nextHop,
+    destinationPrefix: route.destination,
+    routeMetric: route.metric,
+    protocol: route.protocol,
+  };
+}
+
 function resolveDemo(target: string): ResolvedRoute | null {
-  const targetInt = ipv4ToInt(target);
-  if (targetInt === null) return null;
   let best: RouteEntry | null = null;
   let bestPrefix = -1;
+  if (target.includes(":")) {
+    const targetHex = ipv6Hex(target);
+    if (!targetHex) return null;
+    for (const route of demoRoutes) {
+      if (route.family !== "IPv6") continue;
+      const [addr, prefixStr] = route.destination.split("/");
+      const addrHex = ipv6Hex(addr);
+      const prefix = Number(prefixStr);
+      if (!addrHex || !Number.isInteger(prefix)) continue;
+      const digits = Math.ceil(prefix / 4);
+      if (targetHex.slice(0, digits) !== addrHex.slice(0, digits)) continue;
+      if (prefix > bestPrefix || (prefix === bestPrefix && best && route.metric < best.metric)) {
+        best = route;
+        bestPrefix = prefix;
+      }
+    }
+    return best ? toResolved(target, best) : null;
+  }
+  const targetInt = ipv4ToInt(target);
+  if (targetInt === null) return null;
   for (const route of demoRoutes) {
     if (route.family !== "IPv4") continue;
     const [addr, prefixStr] = route.destination.split("/");
@@ -412,16 +652,7 @@ function resolveDemo(target: string): ResolvedRoute | null {
       bestPrefix = prefix;
     }
   }
-  if (!best) return null;
-  return {
-    target,
-    interfaceIndex: best.interfaceIndex,
-    interfaceAlias: best.interfaceAlias,
-    nextHop: best.nextHop,
-    destinationPrefix: best.destination,
-    routeMetric: best.metric,
-    protocol: best.protocol,
-  };
+  return best ? toResolved(target, best) : null;
 }
 
 function demoAddRoute(input: RouteInput, log = true): RouteEntry {
@@ -449,7 +680,14 @@ function demoAddRoute(input: RouteInput, log = true): RouteEntry {
   };
   if (existingIndex >= 0) demoRoutes[existingIndex] = entry;
   else demoRoutes.push(entry);
-  if (log) demoLog("routes.add", `dest=${dest} if=${input.interfaceIndex} nextHop=${nextHop} metric=${entry.metric} persistent=${input.persistent}`);
+  if (log) {
+    demoLog(
+      "routes.add",
+      `dest=${dest} if=${input.interfaceIndex} nextHop=${nextHop} metric=${entry.metric} persistent=${input.persistent}`,
+      `netroute.cmd routes add -Destination ${dest} -InterfaceIndex ${input.interfaceIndex} -NextHop ${nextHop} -Metric ${entry.metric} -Persistent ${onOff(input.persistent)}`,
+      [`New-NetRoute -DestinationPrefix ${dest} -InterfaceIndex ${input.interfaceIndex} -NextHop ${nextHop} -RouteMetric ${entry.metric} -PolicyStore ActiveStore`],
+    );
+  }
   return clone(entry);
 }
 
@@ -463,7 +701,14 @@ function demoDeleteRoute(route: RouteEntry, force: boolean, log = true): number 
     if (demoRoutes[i].id === route.id) demoRoutes.splice(i, 1);
   }
   if (demoRoutes.length === before) throw new Error("未找到要删除的路由");
-  if (log) demoLog("routes.delete", `dest=${route.destination} if=${route.interfaceIndex} nextHop=${route.nextHop}`);
+  if (log) {
+    demoLog(
+      "routes.delete",
+      `dest=${route.destination} if=${route.interfaceIndex} nextHop=${route.nextHop}`,
+      `netroute.cmd routes delete -Destination ${route.destination} -InterfaceIndex ${route.interfaceIndex} -NextHop ${route.nextHop} -Persistent ${onOff(route.persistent)}`,
+      [`Remove-NetRoute -DestinationPrefix ${route.destination} -InterfaceIndex ${route.interfaceIndex} -NextHop ${route.nextHop} -AddressFamily ${route.family} -Confirm:$false`],
+    );
+  }
   return before - demoRoutes.length;
 }
 
@@ -475,6 +720,7 @@ function demoApplyRules(): ApplyResult {
   const diff: ApplyDiff[] = [];
   const addedIds: string[] = [];
   const seen = new Set<string>();
+  const applySteps: string[] = [];
   for (let index = 0; index < demoRules.length; index++) {
     const rule = demoRules[index];
     if (!rule.enabled) continue;
@@ -497,6 +743,7 @@ function demoApplyRules(): ApplyResult {
       }
       targets.push(parsed.cidr);
     } else {
+      applySteps.push(`Resolve-DnsName -Name ${rule.match} -Type A`);
       const records = demoDns[rule.match] ?? [];
       for (const rec of records) {
         resolvedIps.push(rec.ip);
@@ -529,6 +776,7 @@ function demoApplyRules(): ApplyResult {
         seen.add(destKey);
         hit = true;
         applied.push({ ruleId: rule.id, name: rule.name, destination: dest, interfaceIndex: adapter.id, nextHop: entry.nextHop, metric: effectiveMetric, ok: true });
+        applySteps.push(`New-NetRoute -DestinationPrefix ${dest} -InterfaceIndex ${adapter.id} -NextHop ${entry.nextHop} -RouteMetric ${effectiveMetric} -PolicyStore ActiveStore`);
         diff.push({ action: "add", destination: dest, interfaceIndex: adapter.id, nextHop: entry.nextHop, metric: effectiveMetric, ruleId: rule.id, ruleName: rule.name, reason: `应用规则 #${index + 1}` });
       } catch (error) {
         errors.push({ ruleId: rule.id, name: rule.name, destination: dest, error: error instanceof Error ? error.message : String(error) });
@@ -541,10 +789,10 @@ function demoApplyRules(): ApplyResult {
     demoRoutes.splice(0, demoRoutes.length, ...beforeRoutes);
     demoRules.splice(0, demoRules.length, ...beforeRules);
     for (const d of diff) if (d.action === "add") d.action = "rolled-back";
-    demoLog("rules.apply", `success=false rolledBack=true errors=${errors.length}`);
+    demoLog("rules.apply", `success=false rolledBack=true errors=${errors.length}`, "netroute.cmd rules apply", applySteps);
     return { success: false, rolledBack: true, applied: [], errors, diff };
   }
-  demoLog("rules.apply", `success=true applied=${applied.length}`);
+  demoLog("rules.apply", `success=true applied=${applied.length}`, "netroute.cmd rules apply", applySteps);
   return { success: true, rolledBack: false, applied, errors: [], diff };
 }
 
@@ -561,7 +809,10 @@ function demoClearRules(): number {
       removed++;
     }
   }
-  demoLog("rules.clear", `removedRoutes=${removed}`);
+  demoLog("rules.clear", `removedRoutes=${removed}`, "netroute.cmd rules clear", [...keys].map((key) => {
+    const [dest, ifIndex, nextHop] = key.split("|");
+    return `Remove-NetRoute -DestinationPrefix ${dest} -InterfaceIndex ${ifIndex} -NextHop ${nextHop} -Confirm:$false`;
+  }));
   return removed;
 }
 
@@ -604,7 +855,7 @@ function demoRefreshRules(): DomainRefreshResult {
     rule.lastResolvedAt = new Date().toISOString();
     changed.push({ ruleId: rule.id, name: rule.name, domain: rule.match, oldIps, newIps: ips, ttl: minTtl });
   }
-  demoLog("rules.refresh", `changed=${changed.length}`);
+  demoLog("rules.refresh", `changed=${changed.length}`, "netroute.cmd rules refresh", changed.map((c) => `Resolve-DnsName -Name ${c.domain} -Type A`));
   return { changed, errors };
 }
 
@@ -678,6 +929,238 @@ function demoDiagnose(target?: string): DoctorReport {
 }
 
 // ---------------------------------------------------------------------------
+// Demo backend: rule editing, rule test mode and the elevated CLI dispatcher.
+// ---------------------------------------------------------------------------
+
+function demoUpdateRule(id: string, input: RuleInput): BindRule {
+  const ruleId = id.trim();
+  const rule = demoRules.find((r) => r.id === ruleId);
+  if (!rule) throw new Error(`Rule not found: ${ruleId}`);
+  if (input.matchType === "cidr") {
+    const parsed = parseDestination(input.match);
+    if (!parsed.ok) throw new Error(parsed.error ?? "网段格式不正确");
+  }
+  if (!demoAdapters.some((a) => a.id === input.interfaceIndex)) throw new Error("请选择有效的出站网卡");
+  // Editing a rule invalidates its managed routes: they are removed and `applied` is cleared.
+  const steps: string[] = [];
+  for (const key of rule.applied) {
+    const idx = demoRoutes.findIndex((r) => r.id === key);
+    if (idx >= 0) {
+      const [dest, ifIndex, nextHop] = key.split("|");
+      steps.push(`Remove-NetRoute -DestinationPrefix ${dest} -InterfaceIndex ${ifIndex} -NextHop ${nextHop} -Confirm:$false`);
+      demoRoutes.splice(idx, 1);
+    }
+  }
+  rule.applied = [];
+  if (rule.matchType !== input.matchType || rule.match !== input.match.trim()) {
+    // The old DNS answers belong to the old match; drop them until the next apply/refresh.
+    rule.resolvedIps = [];
+    rule.lastTtl = 0;
+    rule.lastResolvedAt = "";
+  }
+  rule.name = input.name.trim() || input.match.trim();
+  rule.matchType = input.matchType;
+  rule.match = input.match.trim();
+  rule.interfaceIndex = input.interfaceIndex;
+  rule.interfaceAlias = adapterAlias(input.interfaceIndex);
+  rule.interfaceGuid = adapterGuid(input.interfaceIndex);
+  rule.nextHop = input.nextHop.trim();
+  rule.metric = input.metric;
+  demoLog(
+    "rules.update",
+    `id=${ruleId} name=${rule.name} matchType=${rule.matchType} match=${rule.match} if=${rule.interfaceIndex} removedRoutes=${steps.length}`,
+    `netroute.cmd rules update -Id ${ruleId} -Name '${rule.name}' -MatchType ${rule.matchType} -Match ${rule.match} -InterfaceIndex ${rule.interfaceIndex} -NextHop '${rule.nextHop}' -Metric ${rule.metric}`,
+    steps,
+  );
+  return clone(rule);
+}
+
+function demoTestRuleTarget(target: string): RuleTestResult {
+  const value = target.trim();
+  const isDomain = ipv4ToInt(value) === null && !value.includes(":");
+  const resolvedIps = isDomain ? (demoDns[value] ?? []).map((r) => ({ ip: r.ip, ttl: r.ttl })) : [{ ip: value, ttl: 0 }];
+  const matches: RuleTestMatch[] = [];
+  demoRules.forEach((rule, index) => {
+    if (!rule.enabled) return;
+    let hit = false;
+    if (rule.matchType === "domain") {
+      const pattern = rule.match.toLowerCase();
+      if (isDomain) {
+        const lowered = value.toLowerCase();
+        hit = lowered === pattern || lowered.endsWith(`.${pattern}`);
+      } else {
+        hit = rule.resolvedIps.includes(value);
+      }
+    } else {
+      hit = resolvedIps.some((rec) => ipInCidr(rec.ip, rule.match));
+    }
+    if (!hit) return;
+    matches.push({
+      ruleId: rule.id,
+      name: rule.name,
+      matchType: rule.matchType,
+      match: rule.match,
+      interfaceIndex: rule.interfaceIndex,
+      interfaceAlias: rule.interfaceAlias,
+      nextHop: rule.nextHop,
+      metric: rule.metric,
+      priority: index + 1,
+      applied: [...rule.applied],
+    });
+  });
+  const ipRoutes: RuleTestRoute[] = resolvedIps.map((rec) => {
+    const route = resolveDemo(rec.ip);
+    return {
+      ip: rec.ip,
+      ttl: rec.ttl,
+      destination: route?.destinationPrefix ?? null,
+      interfaceIndex: route?.interfaceIndex ?? null,
+      interfaceAlias: route?.interfaceAlias ?? "",
+      nextHop: route?.nextHop ?? "",
+      metric: route?.routeMetric ?? null,
+      protocol: route?.protocol ?? "",
+    };
+  });
+  const matched = matches[0] ?? null;
+  const effective = !!matched && ipRoutes.length > 0 && ipRoutes.every((r) => r.interfaceIndex === matched.interfaceIndex);
+  return { target: value, isDomain, resolvedIps, matched, matches, ipRoutes, effective };
+}
+
+/** Splits a core CLI argument list into `-Flag value` pairs plus switches. */
+function parseCoreArgs(args: string[]): { command: string; action: string; values: Record<string, string>; switches: Set<string> } {
+  const values: Record<string, string> = {};
+  const switches = new Set<string>();
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg.startsWith("-")) {
+      positional.push(arg);
+      continue;
+    }
+    const key = arg.replace(/^-+/, "").toLowerCase();
+    const next = args[i + 1];
+    if (key === "json" || key === "force" || next === undefined) {
+      switches.add(key);
+      continue;
+    }
+    values[key] = next;
+    i++;
+  }
+  return {
+    command: values["command"] ?? positional[0] ?? "",
+    action: values["action"] ?? positional[1] ?? "",
+    values,
+    switches,
+  };
+}
+
+/**
+ * Demo CLI dispatcher: replays an elevated op from its core args against the demo
+ * backend, so the demo elevation flow behaves like the Windows one.
+ */
+async function demoRunCore(args: string[]): Promise<any> {
+  const { command, action, values, switches } = parseCoreArgs(args);
+  const ifIndex = Number(values["interfaceindex"] ?? 0);
+  const metric = values["metric"] === undefined ? null : Number(values["metric"]);
+  const destination = values["destination"] ?? "";
+  switch (`${command}.${action}`) {
+    case "routes.add": {
+      const route = demoAddRoute({
+        family: destination.includes(":") ? "IPv6" : "IPv4",
+        destination,
+        nextHop: values["nexthop"] ?? "",
+        interfaceIndex: ifIndex,
+        metric: metric ?? 25,
+        persistent: values["persistent"] === "1",
+      });
+      return { ok: true, route };
+    }
+    case "routes.update": {
+      const oldDestination = values["olddestination"] ?? destination;
+      const oldIfIndex = Number(values["oldinterfaceindex"] ?? ifIndex);
+      const oldRoute = demoRoutes.find((r) => r.destination === oldDestination && r.interfaceIndex === oldIfIndex);
+      if (!oldRoute) throw new Error("未找到要更新的路由");
+      demoDeleteRoute(oldRoute, true, false);
+      const route = demoAddRoute({
+        family: destination.includes(":") ? "IPv6" : "IPv4",
+        destination,
+        nextHop: values["nexthop"] ?? "",
+        interfaceIndex: ifIndex,
+        metric: metric ?? 25,
+        persistent: values["persistent"] === "1",
+      });
+      return { ok: true, route };
+    }
+    case "routes.delete": {
+      const nextHop = values["nexthop"] ?? "";
+      const route = demoRoutes.find(
+        (r) => r.destination === destination && r.interfaceIndex === ifIndex && (!nextHop || r.nextHop === nextHop),
+      );
+      if (!route) throw new Error("未找到要删除的路由");
+      const removed = demoDeleteRoute(route, switches.has("force"));
+      return { ok: true, removed, destination };
+    }
+    case "routes.restore": {
+      const res = await restoreSnapshot();
+      return { ok: true, ...res };
+    }
+    case "adapters.set-metric": {
+      const automatic = values["automatic"] === "1";
+      const family = (values["family"] || "IPv4") as "IPv4" | "IPv6" | "Both";
+      await setAdapterMetric(ifIndex, automatic ? null : metric, family);
+      return { ok: true, updated: { interfaceIndex: ifIndex, family, automatic, metric } };
+    }
+    case "adapters.set-dns": {
+      await setAdapterDns(ifIndex, (values["dns"] ?? "").split(",").filter(Boolean), values["suffix"] ?? "");
+      return { ok: true, updated: { interfaceIndex: ifIndex } };
+    }
+    case "rules.apply": {
+      const res = demoApplyRules();
+      return { ok: true, ...res };
+    }
+    case "rules.refresh": {
+      const res = demoRefreshRules();
+      return { ok: true, ...res };
+    }
+    case "rules.clear":
+      return { ok: true, removedRoutes: demoClearRules() };
+    case "rules.update": {
+      const rule = demoUpdateRule(values["id"] ?? "", {
+        name: values["name"] ?? "",
+        matchType: (values["matchtype"] ?? "domain") as "cidr" | "domain",
+        match: values["match"] ?? "",
+        interfaceIndex: ifIndex,
+        nextHop: values["nexthop"] ?? "",
+        metric: metric ?? 10,
+      });
+      return { ok: true, rule, rules: clone(demoRules) };
+    }
+    case "rules.delete": {
+      const removedRoutes = await deleteRule(values["id"] ?? "");
+      return { ok: true, removedRoutes, missing: removedRoutes === 0 && !demoRules.some((r) => r.id === values["id"]) };
+    }
+    case "lock.add": {
+      const route = demoRoutes.find((r) => r.id === routeId(destination, ifIndex, values["nexthop"] ?? ""));
+      if (!route) throw new Error("未找到要锁定的路由");
+      const entry = await lockRoute(route);
+      return { ok: true, entry };
+    }
+    case "lock.remove": {
+      const route = demoRoutes.find((r) => r.destination === destination && r.interfaceIndex === ifIndex);
+      if (!route) throw new Error("未找到要解锁的路由");
+      const removed = await unlockRoute(route);
+      return { ok: true, removed, destination };
+    }
+    case "lock.reconcile": {
+      const result = await reconcileLocks();
+      return { ok: true, result };
+    }
+    default:
+      throw new Error(`演示模式不支持的操作：${command} ${action}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Public API (same shape for Windows and demo backends).
 // ---------------------------------------------------------------------------
 
@@ -707,14 +1190,7 @@ export async function listRules(): Promise<BindRule[]> {
 
 export async function addRoute(input: RouteInput): Promise<RouteEntry> {
   if (isWindows) {
-    const res = await runCore([
-      "-Command", "routes", "-Action", "add",
-      "-Destination", input.destination.trim(),
-      "-InterfaceIndex", String(input.interfaceIndex),
-      "-NextHop", input.nextHop.trim(),
-      "-Metric", String(input.metric),
-      "-Persistent", input.persistent ? "1" : "0",
-    ]);
+    const res = await runCore(routeAddArgs(input));
     return res.route as RouteEntry;
   }
   const parsed = parseDestination(input.destination);
@@ -724,17 +1200,7 @@ export async function addRoute(input: RouteInput): Promise<RouteEntry> {
 
 export async function updateRoute(oldRoute: RouteEntry, input: RouteInput): Promise<RouteEntry> {
   if (isWindows) {
-    const res = await runCore([
-      "-Command", "routes", "-Action", "update",
-      "-OldDestination", oldRoute.destination,
-      "-OldInterfaceIndex", String(oldRoute.interfaceIndex),
-      "-OldNextHop", oldRoute.nextHop,
-      "-Destination", input.destination.trim(),
-      "-InterfaceIndex", String(input.interfaceIndex),
-      "-NextHop", input.nextHop.trim(),
-      "-Metric", String(input.metric),
-      "-Persistent", input.persistent ? "1" : "0",
-    ]);
+    const res = await runCore(routeUpdateArgs(oldRoute, input));
     return res.route as RouteEntry;
   }
   demoDeleteRoute(oldRoute, true);
@@ -743,14 +1209,7 @@ export async function updateRoute(oldRoute: RouteEntry, input: RouteInput): Prom
 
 export async function deleteRoute(route: RouteEntry, force = false): Promise<number> {
   if (isWindows) {
-    const res = await runCore([
-      "-Command", "routes", "-Action", "delete",
-      "-Destination", route.destination,
-      "-InterfaceIndex", String(route.interfaceIndex),
-      "-NextHop", route.nextHop,
-      "-Persistent", route.persistent ? "1" : "0",
-      ...(force ? ["-Force"] : []),
-    ]);
+    const res = await runCore(routeDeleteArgs(route, force));
     return Number(res.removed ?? 1);
   }
   return demoDeleteRoute(route, force);
@@ -780,25 +1239,52 @@ export async function addRule(input: RuleInput): Promise<BindRule> {
     createdAt: new Date().toISOString(),
   });
   demoRules.push(rule);
-  demoLog("rules.add", `id=${rule.id} matchType=${rule.matchType} match=${rule.match} if=${rule.interfaceIndex}`);
+  demoLog(
+    "rules.add",
+    `id=${rule.id} matchType=${rule.matchType} match=${rule.match} if=${rule.interfaceIndex}`,
+    `netroute.cmd rules add -Name '${rule.name}' -MatchType ${rule.matchType} -Match ${rule.match} -InterfaceIndex ${rule.interfaceIndex} -NextHop '${rule.nextHop}' -Metric ${rule.metric}`,
+  );
   return clone(rule);
 }
 
+/** Edits a rule in place. Its managed routes are removed, so 应用规则 has to be run again. */
+export async function updateRule(id: string, input: RuleInput): Promise<BindRule> {
+  if (isWindows) {
+    const res = await runCore(rulesUpdateArgs(id, input));
+    return res.rule as BindRule;
+  }
+  return demoUpdateRule(id, input);
+}
+
+/** Deletes a rule; a rule that is already gone is not an error (returns 0). */
 export async function deleteRule(id: string): Promise<number> {
   if (isWindows) {
-    const res = await runCore(["-Command", "rules", "-Action", "delete", "-Id", id]);
+    const res = await runCore(rulesDeleteArgs(id));
     return Number(res.removedRoutes ?? 0);
   }
-  const idx = demoRules.findIndex((r) => r.id === id);
-  if (idx < 0) throw new Error("未找到该规则");
+  const ruleId = id.trim();
+  const idx = demoRules.findIndex((r) => r.id === ruleId);
+  if (idx < 0) {
+    demoLog("rules.delete", `id=${ruleId} removedRoutes=0 missing=true`, `netroute.cmd rules delete -Id ${ruleId}`);
+    return 0;
+  }
   let removed = 0;
   for (const key of demoRules[idx].applied) {
     const route = demoRoutes.find((r) => r.id === key);
     if (route) removed += demoDeleteRoute(route, true, false);
   }
   demoRules.splice(idx, 1);
-  demoLog("rules.delete", `id=${id} removedRoutes=${removed}`);
+  demoLog("rules.delete", `id=${ruleId} removedRoutes=${removed}`, `netroute.cmd rules delete -Id ${ruleId}`);
   return removed;
+}
+
+/** Read-only rule test: resolves the target and shows which rule (and route) would win. */
+export async function testRuleTarget(target: string): Promise<RuleTestResult> {
+  if (isWindows) {
+    const res = await runCore(["-Command", "rules", "-Action", "test", "-Target", target.trim()]);
+    return res.result as RuleTestResult;
+  }
+  return demoTestRuleTarget(target);
 }
 
 export async function toggleRule(id: string): Promise<BindRule> {
@@ -809,7 +1295,7 @@ export async function toggleRule(id: string): Promise<BindRule> {
   const rule = demoRules.find((r) => r.id === id);
   if (!rule) throw new Error("未找到该规则");
   rule.enabled = !rule.enabled;
-  demoLog("rules.toggle", `id=${id} enabled=${rule.enabled}`);
+  demoLog("rules.toggle", `id=${id} enabled=${rule.enabled}`, `netroute.cmd rules toggle -Id ${id}`);
   return clone(rule);
 }
 
@@ -825,14 +1311,14 @@ export async function reorderRule(id: string, direction: "up" | "down"): Promise
     const tmp = demoRules[idx];
     demoRules[idx] = demoRules[swap];
     demoRules[swap] = tmp;
-    demoLog("rules.reorder", `id=${id} direction=${direction}`);
+    demoLog("rules.reorder", `id=${id} direction=${direction}`, `netroute.cmd rules reorder -Id ${id} -Direction ${direction}`);
   }
   return clone(demoRules);
 }
 
 export async function applyRules(): Promise<ApplyResult> {
   if (isWindows) {
-    const res = await runCore(["-Command", "rules", "-Action", "apply"]);
+    const res = await runCore(rulesApplyArgs());
     return {
       success: res.success !== false,
       rolledBack: res.rolledBack === true,
@@ -846,7 +1332,7 @@ export async function applyRules(): Promise<ApplyResult> {
 
 export async function refreshDomainRules(): Promise<DomainRefreshResult> {
   if (isWindows) {
-    const res = await runCore(["-Command", "rules", "-Action", "refresh"]);
+    const res = await runCore(rulesRefreshArgs());
     return { changed: res.changed ?? [], errors: res.errors ?? [] };
   }
   return demoRefreshRules();
@@ -854,7 +1340,7 @@ export async function refreshDomainRules(): Promise<DomainRefreshResult> {
 
 export async function clearAppliedRules(): Promise<number> {
   if (isWindows) {
-    const res = await runCore(["-Command", "rules", "-Action", "clear"]);
+    const res = await runCore(rulesClearArgs());
     return Number(res.removedRoutes ?? 0);
   }
   return demoClearRules();
@@ -885,7 +1371,7 @@ export async function saveSnapshot(): Promise<{ path: string; routes: number; ru
 
 export async function restoreSnapshot(): Promise<{ path: string; addedRoutes: number; rules: number }> {
   if (isWindows) {
-    const res = await runCore(["-Command", "routes", "-Action", "restore"]);
+    const res = await runCore(snapshotRestoreArgs());
     return { path: String(res.path), addedRoutes: Number(res.addedRoutes ?? 0), rules: Number(res.rules ?? 0) };
   }
   if (!demoSnapshot) throw new Error("还没有可恢复的快照，请先保存一次快照。");
@@ -898,6 +1384,11 @@ export async function restoreSnapshot(): Promise<{ path: string; addedRoutes: nu
     }
   }
   demoRules.splice(0, demoRules.length, ...clone(demoSnapshot.rules));
+  demoLog(
+    "routes.restore",
+    `addedRoutes=${added} rules=${demoRules.length}`,
+    `netroute.cmd routes restore -Path '内存快照 ${demoSnapshot.createdAt}'`,
+  );
   return { path: `内存快照 ${demoSnapshot.createdAt}`, addedRoutes: added, rules: demoRules.length };
 }
 
@@ -911,14 +1402,7 @@ export async function setAdapterMetric(
   family: "IPv4" | "IPv6" | "Both",
 ): Promise<void> {
   if (isWindows) {
-    const args = [
-      "-Command", "adapters", "-Action", "set-metric",
-      "-InterfaceIndex", String(interfaceIndex),
-      "-Family", family,
-    ];
-    if (metric === null) args.push("-Automatic", "1");
-    else args.push("-Metric", String(metric));
-    await runCore(args);
+    await runCore(adapterMetricArgs(interfaceIndex, metric, family));
     return;
   }
   const adapter = demoAdapters.find((a) => a.id === interfaceIndex);
@@ -926,7 +1410,13 @@ export async function setAdapterMetric(
   if (metric === null) return;
   if (family === "IPv4" || family === "Both") adapter.metric = metric;
   if (family === "IPv6" || family === "Both") adapter.metric6 = metric;
-  demoLog("adapters.set-metric", `interface=${interfaceIndex} family=${family} metric=${metric}`);
+  const families = family === "Both" ? ["IPv4", "IPv6"] : [family];
+  demoLog(
+    "adapters.set-metric",
+    `interface=${interfaceIndex} family=${family} metric=${metric}`,
+    `netroute.cmd adapters set-metric -InterfaceIndex ${interfaceIndex} -Family ${family} -Metric ${metric}`,
+    families.map((fam) => `Set-NetIPInterface -InterfaceIndex ${interfaceIndex} -AddressFamily ${fam} -AutomaticMetric Disabled -InterfaceMetric ${metric}`),
+  );
 }
 
 function demoLockedRoutes(): LockedRoute[] {
@@ -957,20 +1447,18 @@ export async function listLocked(): Promise<{ locked: LockedRoute[]; status: Loc
 
 export async function lockRoute(route: RouteEntry): Promise<LockedRoute> {
   if (isWindows) {
-    const res = await runCore([
-      "-Command", "lock", "-Action", "add",
-      "-Destination", route.destination,
-      "-InterfaceIndex", String(route.interfaceIndex),
-      "-NextHop", route.nextHop,
-      "-Metric", String(route.metric),
-      "-Persistent", route.persistent ? "1" : "0",
-    ]);
+    const res = await runCore(lockAddArgs(route));
     return res.entry as LockedRoute;
   }
   const target = demoRoutes.find((r) => r.id === route.id);
   if (!target) throw new Error("未找到要锁定的路由");
   target.locked = true;
-  demoLog("lock.add", `dest=${target.destination} if=${target.interfaceIndex} nextHop=${target.nextHop}`);
+  demoLog(
+    "lock.add",
+    `dest=${target.destination} if=${target.interfaceIndex} nextHop=${target.nextHop}`,
+    `netroute.cmd lock add -Destination ${target.destination} -InterfaceIndex ${target.interfaceIndex} -NextHop ${target.nextHop} -Metric ${target.metric} -Persistent ${onOff(target.persistent)}`,
+    [`New-NetRoute -DestinationPrefix ${target.destination} -InterfaceIndex ${target.interfaceIndex} -NextHop ${target.nextHop} -RouteMetric ${target.metric} -PolicyStore ActiveStore`],
+  );
   const locked = demoLockedRoutes();
   demoLockStatus = {
     at: new Date().toISOString(),
@@ -985,18 +1473,13 @@ export async function lockRoute(route: RouteEntry): Promise<LockedRoute> {
 
 export async function unlockRoute(route: RouteEntry): Promise<number> {
   if (isWindows) {
-    const res = await runCore([
-      "-Command", "lock", "-Action", "remove",
-      "-Destination", route.destination,
-      "-InterfaceIndex", String(route.interfaceIndex),
-      "-NextHop", route.nextHop,
-    ]);
+    const res = await runCore(lockRemoveArgs(route));
     return Number(res.removed ?? 0);
   }
   const target = demoRoutes.find((r) => r.id === route.id);
   if (!target) throw new Error("未找到要解锁的路由");
   target.locked = false;
-  demoLog("lock.remove", `dest=${target.destination} if=${target.interfaceIndex}`);
+  demoLog("lock.remove", `dest=${target.destination} if=${target.interfaceIndex}`, `netroute.cmd lock remove -Destination ${target.destination} -InterfaceIndex ${target.interfaceIndex} -NextHop ${target.nextHop}`);
   const remaining = demoRoutes.filter((r) => r.locked).length;
   demoLockStatus = remaining === 0
     ? null
@@ -1013,7 +1496,7 @@ export async function unlockRoute(route: RouteEntry): Promise<number> {
 
 export async function reconcileLocks(): Promise<LockReconcileResult> {
   if (isWindows) {
-    const res = await runCore(["-Command", "lock", "-Action", "reconcile"]);
+    const res = await runCore(lockReconcileArgs());
     return res.result as LockReconcileResult;
   }
   const locked = demoRoutes.filter((r) => r.locked);
@@ -1059,7 +1542,7 @@ export async function reconcileLocks(): Promise<LockReconcileResult> {
       ? `已重新锁定 ${relocked.length} 条路由`
       : "全部锁定路由正常";
   demoLockStatus = { at, ok, lockedCount: locked.length, relocked: relocked.length, errors: errors.length, message };
-  demoLog("lock.reconcile", `ok=${ok} relocked=${relocked.length} errors=${errors.length}`);
+  demoLog("lock.reconcile", `ok=${ok} relocked=${relocked.length} errors=${errors.length}`, "netroute.cmd lock reconcile");
   return { ok, relocked, errors, lockedCount: locked.length, at, message };
 }
 
@@ -1080,7 +1563,10 @@ export function watchLocks(
     try {
       child = process.spawn(
         "powershell.exe",
-        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Command", "lock", "-Action", "watch", "-Interval", "4", "-Json"],
+        [
+          "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+          ...withStateDir(["-Command", "lock", "-Action", "watch", "-Interval", "4"]), "-Json",
+        ],
         { lines: true },
       );
       child.on("stdout", (line: string) => {
@@ -1114,12 +1600,7 @@ export function watchLocks(
 
 export async function setAdapterDns(interfaceIndex: number, dns: string[], suffix: string): Promise<void> {
   if (isWindows) {
-    await runCore([
-      "-Command", "adapters", "-Action", "set-dns",
-      "-InterfaceIndex", String(interfaceIndex),
-      "-Dns", dns.join(","),
-      "-Suffix", suffix,
-    ]);
+    await runCore(adapterDnsArgs(interfaceIndex, dns, suffix));
     return;
   }
   const adapter = demoAdapters.find((a) => a.id === interfaceIndex);
@@ -1131,7 +1612,17 @@ export async function setAdapterDns(interfaceIndex: number, dns: string[], suffi
   }
   adapter.dns = [...dns];
   adapter.suffix = suffix;
-  demoLog("adapters.set-dns", `interface=${interfaceIndex} dns=${dns.join(",")} suffix=${suffix}`);
+  demoLog(
+    "adapters.set-dns",
+    `interface=${interfaceIndex} dns=${dns.join(",")} suffix=${suffix}`,
+    `netroute.cmd adapters set-dns -InterfaceIndex ${interfaceIndex} -Dns ${dns.join(",")} -Suffix '${suffix}'`,
+    [
+      ...(dns.length > 0
+        ? [`Set-DnsClientServerAddress -InterfaceIndex ${interfaceIndex} -ServerAddresses ${dns.join(",")}`]
+        : [`Set-DnsClientServerAddress -InterfaceIndex ${interfaceIndex} -ResetServerAddresses`]),
+      `Set-DnsClient -InterfaceIndex ${interfaceIndex} -ConnectionSpecificSuffix '${suffix}'`,
+    ],
+  );
 }
 
 export async function exportRoutes(format: "script" | "csv" | "json"): Promise<{ path: string; format: string }> {
@@ -1140,7 +1631,7 @@ export async function exportRoutes(format: "script" | "csv" | "json"): Promise<{
     return { path: String(res.path), format: String(res.format ?? format) };
   }
   const name = format === "script" ? "netroute-routes.cmd" : format === "csv" ? "netroute-routes.csv" : "netroute-export.json";
-  demoLog("routes.export", `format=${format} path=${name}`);
+  demoLog("routes.export", `format=${format} path=${name}`, `netroute.cmd routes export -Format ${format} -Path ${name}`);
   return { path: `%LOCALAPPDATA%\\NetRoute\\${name}（演示模式）`, format };
 }
 

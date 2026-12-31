@@ -192,6 +192,44 @@ export interface AuditEntry {
   action: string;
   detail: string;
   admin: boolean;
+  /** The equivalent CLI command, e.g. `netroute.cmd routes add -Destination 10.20.0.0/16 …`. */
+  command?: string;
+  /** The concrete Windows commands the core executed, in order. */
+  steps?: string[];
+}
+
+export interface RuleTestMatch {
+  ruleId: string;
+  name: string;
+  matchType: "cidr" | "domain";
+  match: string;
+  interfaceIndex: number;
+  interfaceAlias: string;
+  nextHop: string;
+  metric: number;
+  priority: number;
+  applied: string[];
+}
+
+export interface RuleTestRoute {
+  ip: string;
+  ttl: number;
+  destination: string | null;
+  interfaceIndex: number | null;
+  interfaceAlias: string;
+  nextHop: string;
+  metric: number | null;
+  protocol: string;
+}
+
+export interface RuleTestResult {
+  target: string;
+  isDomain: boolean;
+  resolvedIps: { ip: string; ttl: number }[];
+  matched: RuleTestMatch | null;
+  matches: RuleTestMatch[];
+  ipRoutes: RuleTestRoute[];
+  effective: boolean;
 }
 
 export interface DomainRefreshResult {
