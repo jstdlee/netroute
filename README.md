@@ -33,7 +33,7 @@ netroute/
 │  ├─ components/          # Sidebar / TopBar / ToastHost
 │  └─ pages/               # Dashboard / Adapters / Routes / Rules / Diagnose
 ├─ scripts/
-│  ├─ netroute.ps1         # 共享核心 + CLI（Windows PowerShell 5.1+）
+│  ├─ netroute.ps1         # 共享核心 + CLI（Windows PowerShell / PowerShell 7 均可）
 │  ├─ netroute.cmd         # CLI 包装脚本
 │  └─ embed-core.py        # 重新生成 src/core-script.ts
 ├─ docs/
@@ -45,7 +45,7 @@ netroute/
 
 ## 环境要求
 
-- **运行**：Windows 10 1809+ 或 Windows 11；Windows PowerShell 5.1+；修改路由/规则需要管理员权限。
+- **运行**：Windows 10 1809+ 或 Windows 11；优先用 `powershell.exe`，缺失时自动回退 `pwsh.exe`（不再要求特定 PowerShell 版本）；修改路由/规则需要管理员权限。
 - **构建 / 开发**：
   - Windows：安装 NSH CLI（PowerShell：`irm https://nsh.dev/install.ps1 | iex`），然后在项目目录运行 `nsh run` / `nsh package --target windows`。
   - Linux / macOS 预览：安装 NSH CLI（`curl -fsSL https://nsh.dev/install.sh | sh`），运行 `nsh run . --target web`（或 `--target linux`），此时没有 Windows 路由 API，应用自动进入**演示模式**（内置示例网卡/路由/规则，可完整体验 UI 与增删改查流程）。

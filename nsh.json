@@ -1,14 +1,20 @@
 {
   "name": "NetRoute",
   "id": "com.jstdlee.netroute",
-  "version": "1.0.2",
-  "build": 3,
+  "version": "1.0.3",
+  "build": 4,
   "appearance": "system",
   "theme": "theme.json",
   "window": {
     "title": "NetRoute",
-    "defaultSize": { "width": 1160, "height": 760 },
-    "minSize": { "width": 960, "height": 620 },
+    "defaultSize": {
+      "width": 1160,
+      "height": 760
+    },
+    "minSize": {
+      "width": 960,
+      "height": 620
+    },
     "closeOnPress": false,
     "titleBar": {
       "style": "hidden",
@@ -21,10 +27,19 @@
   "capabilities": {
     "application": true,
     "notifications": true,
-    "windows": { "kinds": ["normal"], "max": 4 },
+    "windows": {
+      "kinds": [
+        "normal"
+      ],
+      "max": 4
+    },
     "fs": {
-      "read": ["${dataDir}"],
-      "write": ["${dataDir}"]
+      "read": [
+        "${dataDir}"
+      ],
+      "write": [
+        "${dataDir}"
+      ]
     },
     "process": {
       "exit": true,
@@ -34,7 +49,12 @@
         "pwsh.exe",
         "pwsh"
       ],
-      "env": ["LOCALAPPDATA", "APPDATA", "ProgramFiles", "NETROUTE_FORCE_DEMO"]
+      "env": [
+        "LOCALAPPDATA",
+        "APPDATA",
+        "ProgramFiles",
+        "NETROUTE_FORCE_DEMO"
+      ]
     }
   }
 }

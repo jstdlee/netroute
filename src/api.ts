@@ -89,7 +89,7 @@ export async function relaunchElevated(pending: PendingAction): Promise<"relaunc
     "if (-not $exe) { throw 'cannot resolve executable path' };",
     "Start-Process -FilePath $exe -Verb RunAs",
   ].join(" ");
-  const res = await process.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { timeoutMs: 120000 });
+  const res = await runPowerShell(["-NoProfile", "-NonInteractive", "-Command", script], 120000);
   if (res.code !== 0) {
     throw new Error((res.stderr || res.stdout || "提权请求失败").trim());
   }
@@ -101,6 +101,22 @@ export async function relaunchElevated(pending: PendingAction): Promise<"relaunc
 // ---------------------------------------------------------------------------
 
 let scriptReady: Promise<string> | null = null;
+
+async function runPowerShell(args: string[], timeoutMs: number) {
+  try {
+    const res = await process.run("powershell.exe", args, { timeoutMs });
+    if (res.code !== 0 && !String(res.stdout || "").trim() && !String(res.stderr || "").trim()) {
+      return await process.run("pwsh.exe", args, { timeoutMs });
+    }
+    return res;
+  } catch (err) {
+    try {
+      return await process.run("pwsh.exe", args, { timeoutMs });
+    } catch {
+      throw err;
+    }
+  }
+}
 
 async function ensureCoreScript(): Promise<string> {
   if (!scriptReady) {
@@ -138,10 +154,9 @@ function parseJsonOutput(stdout: string, stderr: string, code: number | null | u
 
 async function runCore(args: string[]): Promise<any> {
   const script = await ensureCoreScript();
-  const result = await process.run(
-    "powershell.exe",
+  const result = await runPowerShell(
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, ...args, "-Json"],
-    { timeoutMs: 60000 },
+    60000,
   );
   return parseJsonOutput(result.stdout, result.stderr, result.code);
 }
