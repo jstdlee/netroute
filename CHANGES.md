@@ -4,7 +4,7 @@
 
 - 去掉 `netroute.ps1` 的 `#requires -Version 5.1` 版本门槛，不再因 PowerShell 版本检查直接报「需要 PowerShell 5.1 以上」；优先调用 `powershell.exe`，缺失时自动回退 `pwsh.exe`。
 - 移除窗口最上方的 `NetRoute / 页面名` 导航 label（保留细拖拽条）。
-- UI 无头测试 29 条，行覆盖率 75.0%（985/1314，CI 门禁 ≥75%）。
+- UI 无头测试 29 条，行覆盖率 75.0%（986/1314，CI 门禁 ≥75%）。
 
 # NetRoute v1.0.2
 

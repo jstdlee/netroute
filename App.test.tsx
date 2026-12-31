@@ -386,6 +386,8 @@ test("routes can be filtered by family and searched", async () => {
   await app.press("label:全部");
   await app.type("text:搜索目标、下一跳或网卡", "192.168");
   await app.waitUntil(() => app.texts().some((t) => t === "192.168.8.0/24") && !app.texts().some((t) => t === "10.0.0.0/24"));
+  await app.type("id:route-search", "zzzz-no-such-route");
+  await app.waitFor("没有匹配的路由");
 });
 
 test("adapter metric rejects out-of-range values", async () => {
