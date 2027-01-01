@@ -180,23 +180,28 @@ function handleLockEvent(event: LockWatchEvent): void {
   }
 }
 
+/** The watcher is wanted while any route is locked OR any enabled domain rule exists (it refreshes those too). */
+function needsLockWatcher(): boolean {
+  return lockedRoutes().length > 0 || allRules().some((rule) => rule.enabled && rule.matchType === "domain");
+}
+
 function handleLockExit(result: { code?: number | null; signal?: string | null; error?: string | null }): void {
   watchHandle = null;
   lockWatcherActive.set(false);
-  if (!watchWanted || lockedRoutes().length === 0) return;
+  if (!watchWanted || !needsLockWatcher()) return;
   const reason = result.error ?? `退出码 ${result.code ?? "未知"}`;
   notify("error", `路由锁定守护中断（${reason}），5 秒后重试`);
   void systemNotify("NetRoute 锁定守护中断", `后台守护进程已退出（${reason}），正在尝试重启。`, "lock-watcher-exit");
   if (watchRestartTimer) clearTimeout(watchRestartTimer);
   watchRestartTimer = setTimeout(() => {
     watchRestartTimer = null;
-    if (watchWanted && lockedRoutes().length > 0) syncLockWatcher();
+    if (watchWanted && needsLockWatcher()) syncLockWatcher();
   }, 5000);
 }
 
 function syncLockWatcher(): void {
   if (!api.isWindows) return;
-  if (lockedRoutes().length === 0) {
+  if (!needsLockWatcher()) {
     stopLockWatcher();
     return;
   }
@@ -219,24 +224,17 @@ async function refreshLockState(): Promise<void> {
 }
 
 async function loadCore(): Promise<void> {
-  const [nextAdapters, nextRoutes, nextHistory, nextRules, nextReport, nextLocked, nextAudit] = await Promise.all([
-    api.listAdapters(),
-    api.listRoutes(),
-    api.listRouteHistory(),
-    api.listRules(),
-    api.diagnose(),
-    api.listLocked(),
-    api.listAudit(50),
-  ]);
+  // One `snapshot` core call (one PowerShell process) replaces the previous 7-call reload.
+  const snap = await api.snapshot();
   batch(() => {
-    adapters.set(nextAdapters);
-    routes.set(nextRoutes);
-    routeHistory.set(nextHistory);
-    rules.set(nextRules);
-    report.set(nextReport);
-    lockedRoutes.set(nextLocked.locked);
-    lockStatus.set(nextLocked.status);
-    audit.set(nextAudit);
+    adapters.set(snap.adapters);
+    routes.set(snap.routes);
+    routeHistory.set(snap.routeHistory);
+    rules.set(snap.rules);
+    report.set(snap.report);
+    lockedRoutes.set(snap.locked);
+    lockStatus.set(snap.lockStatus);
+    audit.set(snap.audit);
   });
   syncLockWatcher();
 }

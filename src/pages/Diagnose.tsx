@@ -90,14 +90,14 @@ export function Diagnose() {
       />
 
       <If when={!report() && isLoading()}>
-        <Card class="items-center py-10">
+        <Card class="items-center py-8">
           <Spinner label="正在诊断…" />
         </Card>
       </If>
 
       <If when={!!report()}>
-        <Scroll class="flex-1" contentClass="gap-4 pb-4">
-          <Card class="gap-3">
+        <Scroll class="flex-1" contentClass="gap-2.5 pb-3">
+          <Card class="gap-2">
             <SectionTitle title="路由命中查询" subtitle="输入目标 IP，查看系统会走哪张网卡与下一跳" />
             <View class="flex-row items-end gap-2">
               <Field
@@ -120,12 +120,12 @@ export function Diagnose() {
             </View>
             <If when={report()!.resolved}>
               {(resolved) => (
-                <View class={`gap-2 rounded-(--radius-control) p-3 ${resolved().error ? "bg-destructive-soft" : "bg-secondary"}`}>
+                <View class={`gap-2 rounded-(--radius-control) p-2.5 ${resolved().error ? "bg-destructive-soft" : "bg-secondary"}`}>
                   <If when={!!resolved().error}>
                     <Text class="text-sm text-destructive">{resolved().error}</Text>
                   </If>
                   <If when={!resolved().error}>
-                    <View class="flex-row items-center justify-between gap-3">
+                    <View class="flex-row items-center justify-between gap-2">
                       <View class="flex-row items-center gap-2">
                         <Badge label={resolved().target} tone="primary" />
                         <Text class="text-xs text-muted-foreground">命中</Text>
@@ -148,12 +148,12 @@ export function Diagnose() {
             </If>
           </Card>
 
-          <Card class="gap-3">
+          <Card class="gap-2">
             <SectionTitle title="默认路由竞争" subtitle="同一前缀按「接口 metric + 路由 metric」选优，总代价最低者生效" />
             <If when={defaultRoutes().length === 0} else={<View class="gap-2">
               <Each of={defaultRoutes()} key={(d) => d.route.id}>
                 {(item) => (
-                  <View class="flex-row items-center justify-between gap-3 rounded-(--radius-control) bg-secondary px-3 py-2.5">
+                  <View class="flex-row items-center justify-between gap-2 rounded-(--radius-control) bg-secondary px-2.5 py-1.5">
                     <View class="flex-row flex-1 items-center gap-2">
                       <Badge label={item().route.family} tone={item().route.family === "IPv4" ? "primary" : "info"} />
                       <Text class="font-mono text-sm font-semibold text-foreground">{item().route.destination}</Text>
@@ -185,7 +185,7 @@ export function Diagnose() {
             </If>
           </Card>
 
-          <Card class="gap-3">
+          <Card class="gap-2">
             <SectionTitle title="连通性测试" subtitle="Ping、TCP 端口、DNS 解析与 traceroute（traceroute 较慢，最长约 15 秒）" />
             <View class="flex-row flex-wrap items-end gap-2">
               <View class="flex-1">
@@ -215,7 +215,7 @@ export function Diagnose() {
             </View>
             <If when={currentNettest()}>
               {(result) => (
-                <View class="gap-2 rounded-(--radius-control) bg-secondary p-3">
+                <View class="gap-2 rounded-(--radius-control) bg-secondary p-2.5">
                   <View class="flex-row items-center gap-2">
                     <Icon
                       name={result().success ? "checkCircle" : "alert"}
@@ -249,8 +249,8 @@ export function Diagnose() {
             </If>
           </Card>
 
-          <Card class="gap-3">
-            <View class="flex-row items-center justify-between gap-3">
+          <Card class="gap-2">
+            <View class="flex-row items-center justify-between gap-2">
               <SectionTitle
                 title="路由锁定"
                 subtitle={
@@ -284,7 +284,7 @@ export function Diagnose() {
               <View class="gap-2">
                 <Each of={allLocked()} key={(lock) => lock.key}>
                   {(lock) => (
-                    <View class="flex-row items-center justify-between gap-3 rounded-(--radius-control) bg-secondary px-3 py-2">
+                    <View class="flex-row items-center justify-between gap-2 rounded-(--radius-control) bg-secondary px-2.5 py-1">
                       <View class="flex-row items-center gap-2">
                         <Icon
                           name={lock().lastResult === "ok" ? "lock" : "alert"}
@@ -313,12 +313,12 @@ export function Diagnose() {
             </If>
           </Card>
 
-          <View class="flex-row gap-4">
-            <Card class="flex-1 gap-3">
+          <View class="flex-row gap-2.5">
+            <Card class="flex-1 gap-2">
               <SectionTitle title="健康检查" subtitle={`生成时间 ${report()!.generatedAt.slice(0, 19).replace("T", " ")}`} />
               <Each of={report()!.checks} key={(check) => check.name}>
                 {(check) => (
-                  <View class="flex-row items-start gap-3">
+                  <View class="flex-row items-start gap-2">
                     <Icon
                       name={check().ok ? "checkCircle" : "alert"}
                       size="md"
@@ -333,7 +333,7 @@ export function Diagnose() {
               </Each>
             </Card>
 
-            <Card class="flex-1 gap-3">
+            <Card class="flex-1 gap-2">
               <SectionTitle title="配置快照与导出" subtitle="保存当前路由表与规则，或导出脚本 / CSV / JSON" />
               <View class="flex-row flex-wrap items-center gap-2">
                 <Button label="保存快照" icon="folder" variant="outline" size="sm" disabled={!!busyLabel()} onPress={() => void saveSnapshotNow()} />
@@ -342,11 +342,11 @@ export function Diagnose() {
                 <Button label="导出 CSV" icon="copy" variant="outline" size="sm" disabled={!!busyLabel()} onPress={() => void exportRoutesAction("csv")} />
               </View>
               <If when={!!exportedPath()}>
-                <Text class="rounded-(--radius-control) bg-secondary px-3 py-2 font-mono text-xs text-muted-foreground">
+                <Text class="rounded-(--radius-control) bg-secondary px-2.5 py-1 font-mono text-xs text-muted-foreground">
                   {exportedPath()}
                 </Text>
               </If>
-              <View class="gap-1 rounded-(--radius-control) bg-primary-soft p-3">
+              <View class="gap-1 rounded-(--radius-control) bg-primary-soft p-2.5">
                 <Text class="text-xs font-semibold text-foreground">权限提示</Text>
                 <Text class="text-xs leading-relaxed text-muted-foreground">
                   当前 {report()!.admin ? "已具备管理员权限，可直接修改路由与规则。" : "不是管理员：只读查询可用，增删改路由/应用规则需要以管理员身份运行 NetRoute。"}
@@ -355,8 +355,8 @@ export function Diagnose() {
             </Card>
           </View>
 
-          <Card class="gap-3">
-            <View class="flex-row items-center justify-between gap-3">
+          <Card class="gap-2">
+            <View class="flex-row items-center justify-between gap-2">
               <SectionTitle title="最近操作" subtitle="路由 / 规则 / 锁定 / 网卡设置写入审计日志（audit.log），点「详情」查看完整命令与执行步骤" />
               <IconButton icon="refresh" label="刷新操作日志" variant="outline" disabled={!!busyLabel()} onPress={() => void refreshAll()} />
             </View>
@@ -422,7 +422,7 @@ export function Diagnose() {
       >
         <If when={auditDetail()}>
           {(entry) => (
-            <View class="gap-3">
+            <View class="gap-2">
               <View class="flex-row items-center gap-2">
                 <Badge label={entry().action} tone="neutral" />
                 <Badge label={entry().admin ? "管理员" : "普通"} tone={entry().admin ? "success" : "neutral"} />
@@ -434,7 +434,7 @@ export function Diagnose() {
                   when={!!entry().command}
                   else={<Text class="text-xs text-muted-foreground">这条记录没有保存命令（旧版本写入的审计行）。</Text>}
                 >
-                  <Text class="rounded-(--radius-control) bg-secondary px-3 py-2 font-mono text-xs text-foreground">
+                  <Text class="rounded-(--radius-control) bg-secondary px-2.5 py-1 font-mono text-xs text-foreground">
                     {entry().command}
                   </Text>
                 </If>

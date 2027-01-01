@@ -175,7 +175,7 @@ export function Rules() {
       </View>
 
       <If when={ruleConflicts().length > 0}>
-        <View class="mb-3 gap-1 rounded-(--radius-control) border border-warning/30 bg-warning-soft px-3 py-2">
+        <View class="mb-2 gap-1 rounded-(--radius-control) border border-warning/30 bg-warning-soft px-2.5 py-1">
           <View class="flex-row items-center gap-2">
             <Icon name="alert" size="sm" tint="tint-warning" />
             <Text class="text-xs font-semibold text-warning">发现 {ruleConflicts().length} 处规则冲突（靠前规则优先）</Text>
@@ -189,7 +189,7 @@ export function Rules() {
       </If>
 
       <If when={applyDiff().length > 0}>
-        <View class="mb-3 gap-1 rounded-(--radius-control) border border-border/50 bg-card px-3 py-2">
+        <View class="mb-2 gap-1 rounded-(--radius-control) border border-border/50 bg-card px-2.5 py-1">
           <Text class="text-xs font-semibold text-muted-foreground">最近一次应用差异（{applyDiff().length} 条）</Text>
           <Each of={applyDiff().slice(0, 4)} key={(d, i) => `${d.ruleId}-${d.destination}-${i}`}>
             {(d) => (
@@ -202,15 +202,15 @@ export function Rules() {
       </If>
 
       <If when={isLoading() && allRules().length === 0}>
-        <Card class="items-center py-10">
+        <Card class="items-center py-8">
           <Spinner label="正在读取绑定规则…" />
         </Card>
       </If>
 
       <If when={!(isLoading() && allRules().length === 0)}>
         <View class="flex-1 overflow-hidden">
-          <Scroll class="flex-1" contentClass="gap-3 pb-4">
-            <Card class="gap-3">
+          <Scroll class="flex-1" contentClass="gap-2 pb-3">
+            <Card class="gap-2">
               <SectionTitle
                 title="规则测试"
                 subtitle="输入域名或 IP，查看解析结果、命中的规则以及当前实际生效的路由（只读，不需要管理员权限）"
@@ -239,7 +239,7 @@ export function Rules() {
               </View>
               <If when={ruleTestResult()}>
                 {(result) => (
-                  <View class="gap-2 rounded-(--radius-control) bg-secondary p-3">
+                  <View class="gap-2 rounded-(--radius-control) bg-secondary p-2.5">
                     <View class="flex-row flex-wrap items-center gap-2">
                       <Badge label={result().isDomain ? "域名" : "IP"} tone={result().isDomain ? "info" : "primary"} />
                       <Text class="font-mono text-sm font-semibold text-foreground">{result().target}</Text>
@@ -292,9 +292,9 @@ export function Rules() {
               else={
                 <Each of={allRules()} key={(rule) => rule.id}>
                   {(rule, index) => (
-                    <Card class="gap-3">
-                      <View class="flex-row items-start justify-between gap-3">
-                        <View class="flex-row flex-1 items-center gap-3">
+                    <Card class="gap-2">
+                      <View class="flex-row items-start justify-between gap-2">
+                        <View class="flex-row flex-1 items-center gap-2">
                           <View class="h-7 w-8 shrink-0 items-center justify-center rounded-(--radius-inset) bg-primary-soft">
                             <Text class="text-xs font-semibold tabular-nums text-primary">#{index() + 1}</Text>
                           </View>
@@ -454,7 +454,7 @@ export function Rules() {
           </View>
         }
       >
-        <View class="gap-4">
+        <View class="gap-2.5">
           <Field
             label="规则名称"
             value={name()}
@@ -513,7 +513,7 @@ export function Rules() {
             testID="rule-metric"
           />
           <If when={!!formError()}>
-            <Text class="rounded-(--radius-control) bg-destructive-soft px-3 py-2 text-xs text-destructive" role="alert">
+            <Text class="rounded-(--radius-control) bg-destructive-soft px-2.5 py-1 text-xs text-destructive" role="alert">
               {formError()}
             </Text>
           </If>

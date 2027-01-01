@@ -48,16 +48,16 @@ function NavRow(props: NavItem) {
       testID={`nav-${props.id}`}
       accessibilityLabel={props.label}
       onPress={() => go(props.id)}
-      class={`h-10 w-full flex-row items-center justify-between gap-2 rounded-(--radius-control) px-3 transition-colors active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring ${selected() ? "bg-selected" : "hover:bg-hover"}`}
+      class={`h-8 w-full flex-row items-center justify-between gap-2 rounded-(--radius-control) px-2.5 transition-colors duration-150 active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring ${selected() ? "bg-selected" : "hover:bg-hover"}`}
     >
-      <View class="flex-row items-center gap-2.5">
+      <View class="flex-row items-center gap-2">
         <Icon
           name={props.icon}
           size="md"
           tint={selected() ? "tint-primary" : "tint-muted-foreground"}
         />
         <Text
-          class={`text-sm font-medium ${selected() ? "text-primary" : "text-sidebar-foreground"}`}
+          class={`text-[13px] font-medium ${selected() ? "text-primary" : "text-sidebar-foreground"}`}
         >
           {props.label}
         </Text>
@@ -71,15 +71,15 @@ function NavRow(props: NavItem) {
 
 export function Sidebar() {
   return (
-    <View class="w-60 border-r border-sidebar-border bg-sidebar">
-      <View class="h-11" desktop={{ windowDrag: true }} />
-      <View class="gap-5 px-3 pb-4">
+    <View class="w-48 border-r border-sidebar-border bg-sidebar">
+      <View class="h-8" desktop={{ windowDrag: true }} />
+      <View class="gap-3 px-2.5 pb-3">
         <View class="flex-row items-center gap-3 px-2 pt-1">
-          <View class="size-9 items-center justify-center rounded-(--radius-control) bg-primary">
+          <View class="size-7 items-center justify-center rounded-(--radius-control) bg-primary">
             <Icon name="route" size="lg" tint="tint-primary-foreground" />
           </View>
           <View class="gap-0.5">
-            <Text class="text-base font-semibold text-foreground">NetRoute</Text>
+            <Text class="text-sm font-semibold text-foreground">NetRoute</Text>
             <Text class="text-xs text-muted-foreground">多网卡 · 多路由 · 绑定</Text>
           </View>
         </View>
@@ -93,7 +93,7 @@ export function Sidebar() {
           </Each>
         </View>
 
-        <View class="gap-2.5 rounded-(--radius-card) border border-sidebar-border bg-card p-3">
+        <View class="gap-2 rounded-(--radius-card) border border-sidebar-border bg-card p-2.5">
           <View class="flex-row items-center justify-between">
             <Text class="text-xs font-semibold text-muted-foreground">运行模式</Text>
             <Badge label={isDemo() ? "演示" : "原生"} tone={isDemo() ? "info" : "success"} />

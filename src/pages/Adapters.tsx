@@ -44,7 +44,7 @@ function kindIcon(kind: Adapter["kind"]): IconName {
 
 function AddressRow(props: { label: string; value: string; mono?: boolean }) {
   return (
-    <View class="flex-row items-center justify-between gap-4">
+    <View class="flex-row items-center justify-between gap-2.5">
       <Text class="w-20 shrink-0 text-xs text-muted-foreground">{props.label}</Text>
       <View class="min-w-0 flex-1 items-end">
         <Text class={`text-right text-xs text-foreground ${props.mono === false ? "" : "font-mono"}`}>
@@ -131,7 +131,7 @@ export function Adapters() {
         onAction={() => void refreshAll()}
       />
       <If when={isLoading() && allAdapters().length === 0}>
-        <Card class="items-center py-10">
+        <Card class="items-center py-8">
           <Spinner label="正在枚举网卡…" />
         </Card>
       </If>
@@ -139,13 +139,13 @@ export function Adapters() {
         <If
           when={allAdapters().length === 0}
           else={
-            <Scroll class="flex-1" contentClass="gap-4 pb-4">
+            <Scroll class="flex-1" contentClass="gap-2.5 pb-3">
               <Each of={allAdapters()} key={(adapter) => adapter.id}>
                 {(adapter) => (
-                  <Card class="gap-4">
-                    <View class="flex-row items-start justify-between gap-4">
-                      <View class="flex-row flex-1 items-center gap-3">
-                        <View class="size-10 items-center justify-center rounded-(--radius-control) bg-secondary">
+                  <Card class="gap-2.5">
+                    <View class="flex-row items-start justify-between gap-2.5">
+                      <View class="flex-row flex-1 items-center gap-2">
+                        <View class="size-8 items-center justify-center rounded-(--radius-control) bg-secondary">
                           <Icon name={kindIcon(adapter().kind)} size="lg" tint="tint-foreground" />
                         </View>
                         <View class="flex-1 gap-1">
@@ -159,7 +159,7 @@ export function Adapters() {
                           <Text class="text-xs text-muted-foreground">{adapter().description}</Text>
                         </View>
                       </View>
-                      <View class="flex-row items-center gap-3">
+                      <View class="flex-row items-center gap-2">
                         <View class="items-end gap-1.5">
                           <View class="flex-row items-center gap-2">
                             <Dot tone={adapter().status === "Up" ? "success" : adapter().status === "Disconnected" ? "warning" : "muted"} />
@@ -237,7 +237,7 @@ export function Adapters() {
           </View>
         }
       >
-        <View class="gap-4">
+        <View class="gap-2.5">
           <View class="gap-1.5">
             <Text class="text-xs font-semibold text-muted-foreground">地址族</Text>
             <Segmented
@@ -252,7 +252,7 @@ export function Adapters() {
               stretch={true}
             />
           </View>
-          <View class="flex-row items-center justify-between rounded-(--radius-control) bg-secondary px-3 py-2.5">
+          <View class="flex-row items-center justify-between rounded-(--radius-control) bg-secondary px-2.5 py-1.5">
             <View class="flex-1 gap-0.5">
               <Text class="text-sm font-medium text-foreground">自动跃点数</Text>
               <Text class="text-xs text-muted-foreground">由 Windows 按链路速率自动计算（AutomaticMetric）</Text>
@@ -270,11 +270,11 @@ export function Adapters() {
             testID="metric-value"
           />
           <If when={!!metricError()}>
-            <Text class="rounded-(--radius-control) bg-destructive-soft px-3 py-2 text-xs text-destructive" role="alert">
+            <Text class="rounded-(--radius-control) bg-destructive-soft px-2.5 py-1 text-xs text-destructive" role="alert">
               {metricError()}
             </Text>
           </If>
-          <Text class="rounded-(--radius-control) bg-primary-soft px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+          <Text class="rounded-(--radius-control) bg-primary-soft px-2.5 py-1 text-xs leading-relaxed text-muted-foreground">
             修改接口跃点数会改变既有路由的相对优先级，但不会改路由自身的 metric；需要管理员权限。
           </Text>
         </View>
@@ -300,7 +300,7 @@ export function Adapters() {
           </View>
         }
       >
-        <View class="gap-4">
+        <View class="gap-2.5">
           <Field
             label="DNS 服务器"
             value={dnsServers()}
@@ -320,11 +320,11 @@ export function Adapters() {
             testID="dns-suffix"
           />
           <If when={!!dnsError()}>
-            <Text class="rounded-(--radius-control) bg-destructive-soft px-3 py-2 text-xs text-destructive" role="alert">
+            <Text class="rounded-(--radius-control) bg-destructive-soft px-2.5 py-1 text-xs text-destructive" role="alert">
               {dnsError()}
             </Text>
           </If>
-          <Text class="rounded-(--radius-control) bg-primary-soft px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+          <Text class="rounded-(--radius-control) bg-primary-soft px-2.5 py-1 text-xs leading-relaxed text-muted-foreground">
             使用 Set-DnsClientServerAddress / Set-DnsClient 写入；需要管理员权限。修改 DNS 可能影响解析与现有连接。
           </Text>
         </View>

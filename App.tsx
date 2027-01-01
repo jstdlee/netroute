@@ -1,5 +1,5 @@
 import { cleanup, effect, mount, signal, View } from "nsh";
-import { Application, Tray, Window } from "nsh/desktop";
+import { Application, Menu, Tray, Window } from "nsh/desktop";
 import { Sidebar } from "./src/components/Sidebar";
 import { TopBar } from "./src/components/TopBar";
 import { ToastHost } from "./src/components/ToastHost";
@@ -19,7 +19,9 @@ import {
   initNotifications,
   isDemo,
   isLockWatcherActive,
+  go,
   reconcileNow,
+  refreshAll,
 } from "./src/store";
 
 function showMainWindow() {
@@ -87,12 +89,41 @@ function App() {
   });
   cleanup(() => Tray.set(null));
 
+  // Application menu: the shortcuts work even when the title bar (and with it the
+  // menu bar) is hidden on Windows, so the whole app is reachable from the keyboard.
+  effect(() => {
+    Menu.setApplicationMenu([
+      {
+        label: "视图",
+        submenu: [
+          { label: "仪表盘", shortcut: "mod+1", onSelect: () => go("dashboard") },
+          { label: "网卡", shortcut: "mod+2", onSelect: () => go("adapters") },
+          { label: "路由表", shortcut: "mod+3", onSelect: () => go("routes") },
+          { label: "绑定规则", shortcut: "mod+4", onSelect: () => go("rules") },
+          { label: "诊断", shortcut: "mod+5", onSelect: () => go("diagnose") },
+          { type: "separator" },
+          { label: "刷新", shortcut: "mod+r", onSelect: () => void refreshAll() },
+        ],
+      },
+      {
+        label: "窗口",
+        submenu: [
+          { label: "显示主窗口", onSelect: showMainWindow },
+          { label: "隐藏到托盘", onSelect: hideMainWindow },
+          { type: "separator" },
+          { role: "quit" },
+        ],
+      },
+    ]);
+  });
+  cleanup(() => Menu.setApplicationMenu(null));
+
   return (
     <View class="flex-1 flex-row bg-background">
       <Sidebar />
       <View class="flex-1 overflow-hidden">
         <TopBar />
-        <View class="flex-1 overflow-hidden px-6 pb-6">
+        <View class="flex-1 overflow-hidden px-4 pb-3">
           {currentPage() === "dashboard" ? (
             <Dashboard />
           ) : currentPage() === "adapters" ? (

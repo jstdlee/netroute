@@ -32,15 +32,15 @@ function adapterIcon(kind: Adapter["kind"]): IconName {
 
 function StatCard(props: { icon: IconName; label: string; value: string; hint: string; tone: string }) {
   return (
-    <Card class="flex-1 gap-3">
+    <Card class="flex-1 gap-2">
       <View class="flex-row items-center justify-between">
         <Text class="text-xs font-semibold text-muted-foreground">{props.label}</Text>
-        <View class={`size-8 items-center justify-center rounded-full ${props.tone}`}>
+        <View class={`size-7 items-center justify-center rounded-full ${props.tone}`}>
           <Icon name={props.icon} size="md" tint="tint-primary" />
         </View>
       </View>
       <View class="gap-0.5">
-        <Text class="text-2xl font-semibold tabular-nums text-foreground">{props.value}</Text>
+        <Text class="text-xl font-semibold tabular-nums text-foreground">{props.value}</Text>
         <Text class="text-xs text-muted-foreground">{props.hint}</Text>
       </View>
     </Card>
@@ -56,33 +56,18 @@ export function Dashboard() {
   const default6 = () => report()?.default6 ?? null;
 
   return (
-    <Scroll class="flex-1" contentClass="gap-5 pb-4">
+    <Scroll class="flex-1" contentClass="gap-3 pb-3">
       <PageHeader title="仪表盘" subtitle="多网卡、路由表与绑定规则一屏掌握" />
 
       <If when={isLoading() && allAdapters().length === 0}>
-        <Card class="items-center py-10">
+        <Card class="items-center py-8">
           <Spinner label="正在读取网络配置…" />
         </Card>
       </If>
 
       <If when={!(isLoading() && allAdapters().length === 0)}>
-        <View class="gap-5">
-          <Card class="border-primary/20 bg-primary-soft">
-            <View class="flex-row items-center justify-between gap-4">
-              <View class="flex-1 gap-1.5">
-                <Text class="text-lg font-semibold text-foreground">把流量指到正确的网卡</Text>
-                <Text class="text-sm leading-relaxed text-muted-foreground">
-                  用网段或域名规则绑定出口网卡，支持路由 CRUD、持久化、快照与 CLI 自动化。
-                </Text>
-              </View>
-              <View class="flex-row items-center gap-2">
-                <Button label="管理路由" icon="route" variant="primary" onPress={() => go("routes")} />
-                <Button label="绑定规则" icon="shield" variant="outline" onPress={() => go("rules")} />
-              </View>
-            </View>
-          </Card>
-
-          <View class="flex-row gap-4">
+        <View class="gap-3">
+          <View class="flex-row gap-3">
             <StatCard
               icon="network"
               label="在线网卡"
@@ -113,11 +98,11 @@ export function Dashboard() {
             />
           </View>
 
-          <View class="flex-row gap-5">
-            <Card class="flex-1 gap-3">
+          <View class="flex-row gap-3">
+            <Card class="flex-1 gap-2">
               <SectionTitle title="默认路由" subtitle="IPv4 / IPv6 出口" />
               <If when={!!default4()} else={<Text class="text-sm text-muted-foreground">未找到 IPv4 默认路由</Text>}>
-                <View class="flex-row items-center justify-between rounded-(--radius-control) bg-secondary px-3 py-2.5">
+                <View class="flex-row items-center justify-between rounded-(--radius-control) bg-secondary px-2.5 py-1.5">
                   <View class="flex-row items-center gap-2.5">
                     <Badge label="IPv4" tone="primary" />
                     <Text class="font-mono text-sm font-semibold text-foreground">0.0.0.0/0</Text>
@@ -131,7 +116,7 @@ export function Dashboard() {
                 </View>
               </If>
               <If when={!!default6()}>
-                <View class="flex-row items-center justify-between rounded-(--radius-control) bg-secondary px-3 py-2.5">
+                <View class="flex-row items-center justify-between rounded-(--radius-control) bg-secondary px-2.5 py-1.5">
                   <View class="flex-row items-center gap-2.5">
                     <Badge label="IPv6" tone="info" />
                     <Text class="font-mono text-sm font-semibold text-foreground">::/0</Text>
@@ -146,7 +131,7 @@ export function Dashboard() {
               </If>
             </Card>
 
-            <Card class="flex-1 gap-3">
+            <Card class="flex-1 gap-2">
               <View class="flex-row items-center justify-between">
                 <SectionTitle title="网卡快照" subtitle="按状态与跃点数排序" />
                 <Button label="全部网卡" variant="ghost" size="sm" onPress={() => go("adapters")} />
@@ -155,7 +140,7 @@ export function Dashboard() {
                 {(adapter) => (
                   <View class="flex-row items-center justify-between gap-3">
                     <View class="flex-row items-center gap-2.5">
-                      <View class="size-8 items-center justify-center rounded-full bg-secondary">
+                      <View class="size-7 items-center justify-center rounded-full bg-secondary">
                         <Icon name={adapterIcon(adapter().kind)} size="md" tint="tint-muted-foreground" />
                       </View>
                       <View class="gap-0.5">
@@ -175,8 +160,8 @@ export function Dashboard() {
             </Card>
           </View>
 
-          <View class="flex-row gap-5">
-            <Card class="flex-1 gap-3">
+          <View class="flex-row gap-3">
+            <Card class="flex-1 gap-2">
               <View class="flex-row items-center justify-between">
                 <SectionTitle title="绑定规则" subtitle="按目标网段 / 域名固定出口" />
                 <Button label="管理规则" variant="ghost" size="sm" onPress={() => go("rules")} />
@@ -184,7 +169,7 @@ export function Dashboard() {
               <If when={allRules().length === 0} else={<View class="gap-2.5">
                 <Each of={allRules().slice(0, 3)} key={(r) => r.id}>
                   {(rule) => (
-                    <View class="flex-row items-center justify-between gap-3 rounded-(--radius-control) bg-secondary px-3 py-2">
+                    <View class="flex-row items-center justify-between gap-3 rounded-(--radius-control) bg-secondary px-2.5 py-1">
                       <View class="flex-row items-center gap-2.5">
                         <Badge label={rule().matchType === "cidr" ? "网段" : "域名"} tone={rule().matchType === "cidr" ? "primary" : "info"} />
                         <Text class="font-mono text-sm text-foreground">{rule().match}</Text>
@@ -204,7 +189,7 @@ export function Dashboard() {
               </If>
             </Card>
 
-            <Card class="flex-1 gap-3">
+            <Card class="flex-1 gap-2">
               <SectionTitle title="CLI 快速上手" subtitle="GUI 与 CLI 共用同一个 PowerShell 核心" />
               <View class="gap-2 rounded-(--radius-control) bg-secondary p-3">
                 <Text class="font-mono text-xs text-muted-foreground">

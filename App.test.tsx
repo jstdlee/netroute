@@ -2,15 +2,22 @@ import { expect, open, test } from "nsh/test";
 import {
   adapterDnsArgs,
   adapterMetricArgs,
+  argsToParams,
   buildElevateHelperScript,
   buildElevatedArgLine,
   deleteRule,
+  encodeServeRequest,
+  listAdapters,
+  listAudit,
+  listLocked,
+  listRouteHistory,
   listRoutes,
   listRules,
   lockAddArgs,
   lockReconcileArgs,
   lockRemoveArgs,
   parseCorePayload,
+  parseServeLine,
   routeAddArgs,
   routeDeleteArgs,
   routeUpdateArgs,
@@ -22,6 +29,7 @@ import {
   runCoreElevated,
   runPowerShell,
   saveSnapshot,
+  snapshot,
   snapshotRestoreArgs,
 } from "./src/api";
 import { removeRule } from "./src/store";
@@ -736,4 +744,109 @@ test("core payload parsing maps ADMIN_REQUIRED and failures to readable errors",
   expect(() => parseCorePayload('{"ok":false,"error":"Rule not found: x"}', "fallback")).toThrow("Rule not found: x");
   expect(() => parseCorePayload("   ", "fallback")).toThrow("fallback");
   expect(() => parseCorePayload("not json", "fallback")).toThrow("not json");
+});
+
+test("argsToParams turns core CLI args into the named params the serve host splats", () => {
+  // Every arg array the app builds is `-Flag value` pairs.
+  expect(argsToParams(["-Command", "routes", "-Action", "list"])).toEqual({ Command: "routes", Action: "list" });
+  expect(argsToParams(routeAddArgs({
+    family: "IPv4",
+    destination: "10.20.0.0/16",
+    nextHop: "10.0.0.1",
+    interfaceIndex: 7,
+    metric: 15,
+    persistent: true,
+  }))).toEqual({
+    Command: "routes",
+    Action: "add",
+    Destination: "10.20.0.0/16",
+    InterfaceIndex: "7",
+    NextHop: "10.0.0.1",
+    Metric: "15",
+    Persistent: "1",
+  });
+  // Numbers stay strings: PowerShell binds them to the [int] parameters itself.
+  expect(argsToParams(["-InterfaceIndex", "7", "-Metric", "0"])).toEqual({ InterfaceIndex: "7", Metric: "0" });
+  // Switches carry no value and become true.
+  expect(argsToParams(["-Command", "routes", "-Action", "delete", "-Json", "-Force"])).toEqual({
+    Command: "routes",
+    Action: "delete",
+    Json: true,
+    Force: true,
+  });
+  // A repeated flag keeps the last value (and a repeated switch stays true).
+  expect(argsToParams(["-Command", "routes", "-Metric", "10", "-Metric", "20", "-Json", "-Json"])).toEqual({
+    Command: "routes",
+    Metric: "20",
+    Json: true,
+  });
+  // A trailing flag with no value binds as a switch, never eating the next flag as a value.
+  expect(argsToParams(["-Command", "rules", "-Auto", "-Action", "apply"])).toEqual({
+    Command: "rules",
+    Auto: true,
+    Action: "apply",
+  });
+  // Positional tokens map to Command/Action, as in the core's own positional parameters.
+  expect(argsToParams(["routes", "list", "-Json"])).toEqual({ Command: "routes", Action: "list", Json: true });
+});
+
+test("serve replies are matched by request id and chatter is ignored", () => {
+  // A normal reply carries the core's emitted JSON as text.
+  expect(parseServeLine('{"id":3,"text":"{\\"ok\\":true,\\"removed\\":2}"}')).toEqual({
+    id: 3,
+    text: '{"ok":true,"removed":2}',
+  });
+  // A Fail reply carries the {ok:false,error} payload as error, so parseCorePayload handles it.
+  const failure = parseServeLine('{"id":4,"error":"{\\"ok\\":false,\\"error\\":\\"ADMIN_REQUIRED: no\\"}"}');
+  expect(failure).toEqual({ id: 4, error: '{"ok":false,"error":"ADMIN_REQUIRED: no"}' });
+  expect(() => parseCorePayload(String(failure!.error), "fallback")).toThrow("需要管理员权限");
+  // BOMs, blank lines and non-JSON PowerShell chatter never look like replies.
+  expect(parseServeLine('﻿{"id":5,"text":"{}"}')).toEqual({ id: 5, text: "{}" });
+  expect(parseServeLine("   ")).toBe(null);
+  expect(parseServeLine("PowerShell banner")).toBe(null);
+  expect(parseServeLine('{"text":"no id"}')).toEqual({ text: "no id" });
+});
+
+test("serve requests are ASCII-only JSON that survives the console code page", () => {
+  const line = encodeServeRequest(9, { Command: "rules", Action: "add", Name: "公司内网走有线", Match: "api.openai.com" });
+  // Pure ASCII on the wire (so no code page can mangle the Chinese name)…
+  expect(line).toMatch(/^[\x00-\x7f]*$/);
+  // …and it is still valid JSON that ConvertFrom-Json/JSON.parse decode back exactly.
+  expect(JSON.parse(line)).toEqual({
+    id: 9,
+    params: { Command: "rules", Action: "add", Name: "公司内网走有线", Match: "api.openai.com" },
+  });
+  expect(parseServeLine(line)).toEqual({
+    id: 9,
+    params: { Command: "rules", Action: "add", Name: "公司内网走有线", Match: "api.openai.com" },
+  });
+});
+
+test("demo snapshot returns the whole core state that the individual calls return", async () => {
+  const snap = await snapshot();
+  expect(snap.adapters).toEqual(await listAdapters());
+  expect(snap.routes).toEqual(await listRoutes());
+  expect(snap.rules).toEqual(await listRules());
+  expect(snap.routeHistory).toEqual(await listRouteHistory());
+  const locked = await listLocked();
+  expect(snap.locked.map((entry) => entry.key)).toEqual(locked.locked.map((entry) => entry.key));
+  expect(snap.lockStatus).toEqual(locked.status);
+  expect(snap.audit).toEqual(await listAudit(50));
+  // The report comes from the same diagnose logic the separate call would use.
+  expect(snap.report.adapterCount).toBe(snap.adapters.length);
+  expect(snap.report.routeCount).toBe(snap.routes.length);
+  expect(snap.report.ruleCount).toBe(snap.rules.length);
+  expect(snap.report.checks.length).toBeGreaterThan(0);
+  expect(snap.report.resolved).toBe(null);
+  expect(Array.isArray(snap.conflicts)).toBe(true);
+});
+
+test("the app refresh loads everything from one snapshot call", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("仪表盘");
+  await app.waitFor("在线网卡");
+  await app.press("label:刷新");
+  await app.waitFor("在线网卡");
+  expect(app.texts().some((t) => t.includes("Wi-Fi"))).toBe(true);
+  expect(app.texts().some((t) => t.includes("Ethernet 2"))).toBe(true);
 });

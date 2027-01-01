@@ -266,7 +266,7 @@ export function Routes() {
         onAction={openCreate}
       />
 
-      <View class="flex-row flex-wrap items-center gap-3 pb-3">
+      <View class="flex-row flex-wrap items-center gap-2 pb-3">
         <View class="shrink-0">
           <Segmented
             label="地址族筛选"
@@ -309,7 +309,7 @@ export function Routes() {
       </View>
 
       <If when={isLoading() && allRoutes().length === 0}>
-        <Card class="items-center py-10">
+        <Card class="items-center py-8">
           <Spinner label="正在读取路由表…" />
         </Card>
       </If>
@@ -322,12 +322,12 @@ export function Routes() {
               <List
                 each={filteredRoutes()}
                 keyExtractor={(route) => route.id}
-                estimatedItemSize={72}
+                estimatedItemSize={48}
                 class="flex-1"
                 contentClass="py-1"
               >
                 {(route) => (
-                  <View class="flex-row items-center gap-3 border-b border-border px-4 py-3 hover:bg-hover">
+                  <View class="flex-row items-center gap-2 border-b border-border px-3 py-1.5 hover:bg-hover">
                     <Switch
                       checked={true}
                       disabled={route().locked}
@@ -394,7 +394,7 @@ export function Routes() {
       </If>
 
       <Card padded={false} class="mt-3 shrink-0 overflow-hidden">
-        <View class="flex-row items-center justify-between gap-3 border-b border-border px-4 py-3">
+        <View class="flex-row items-center justify-between gap-2 border-b border-border px-3 py-1.5">
           <SectionTitle
             title="路由历史（已添加的路由）"
             subtitle="通过 NetRoute 添加的路由会保留在这里，停用后随时可以重新启用"
@@ -407,7 +407,7 @@ export function Routes() {
             <Scroll class="max-h-56" contentClass="py-1">
               <Each of={allRouteHistory()} key={(entry) => entry.id}>
                 {(entry) => (
-                  <View class="flex-row items-center gap-3 border-b border-border px-4 py-3 hover:bg-hover">
+                  <View class="flex-row items-center gap-2 border-b border-border px-3 py-1.5 hover:bg-hover">
                     <Switch
                       checked={entry().enabled}
                       onChange={() => void toggleHistory(entry())}
@@ -446,7 +446,7 @@ export function Routes() {
             </Scroll>
           }
         >
-          <View class="items-center gap-1 px-4 py-6">
+          <View class="items-center gap-1 px-3 py-4">
             <Text class="text-sm font-semibold text-foreground">还没有路由历史</Text>
             <Text class="text-xs text-muted-foreground">
               通过「新增路由」添加的路由会记录在这里，停用后也可以随时重新启用。
@@ -475,7 +475,7 @@ export function Routes() {
           </View>
         }
       >
-        <View class="gap-4">
+        <View class="gap-2.5">
           <View class="gap-1.5">
             <Text class="text-xs font-semibold text-muted-foreground">地址族</Text>
             <Segmented
@@ -527,7 +527,7 @@ export function Routes() {
             monospace={true}
             testID="route-metric"
           />
-          <View class="flex-row items-center justify-between rounded-(--radius-control) bg-secondary px-3 py-2.5">
+          <View class="flex-row items-center justify-between rounded-(--radius-control) bg-secondary px-2.5 py-1.5">
             <View class="flex-1 gap-0.5">
               <Text class="text-sm font-medium text-foreground">持久化路由</Text>
               <Text class="text-xs text-muted-foreground">写入 PersistentStore，重启后仍然生效</Text>
@@ -535,14 +535,14 @@ export function Routes() {
             <Switch checked={persistent()} onChange={(checked) => persistent.set(checked)} label="持久化路由" />
           </View>
           <If when={isDefaultDestination()}>
-            <Text class="rounded-(--radius-control) bg-warning-soft px-3 py-2 text-xs leading-relaxed text-warning">
+            <Text class="rounded-(--radius-control) bg-warning-soft px-2.5 py-1 text-xs leading-relaxed text-warning">
               {editing()
                 ? "正在编辑默认路由，修改后可能立即影响整机联网。"
                 : "这是默认路由（0.0.0.0/0 或 ::/0），保存前会再次确认；它可能改变整机默认出口。"}
             </Text>
           </If>
           <If when={!!formError()}>
-            <Text class="rounded-(--radius-control) bg-destructive-soft px-3 py-2 text-xs text-destructive" role="alert">
+            <Text class="rounded-(--radius-control) bg-destructive-soft px-2.5 py-1 text-xs text-destructive" role="alert">
               {formError()}
             </Text>
           </If>

@@ -7,6 +7,7 @@ import type {
   ApplyResult,
   AuditEntry,
   BindRule,
+  CoreSnapshot,
   DoctorReport,
   DomainRefreshResult,
   LockReconcileResult,
@@ -18,12 +19,14 @@ import type {
   RouteEntry,
   RouteHistoryEntry,
   RouteInput,
+  RuleConflict,
   RuleInput,
   RuleTestMatch,
   RuleTestResult,
   RuleTestRoute,
 } from "./types";
 import { parseDestination } from "./netmask";
+import { detectRuleConflicts } from "./conflicts";
 
 // NETROUTE_FORCE_DEMO=1 runs the UI tests on Windows CI against the in-memory demo backend
 // instead of touching the runner's real network configuration.
@@ -341,11 +344,183 @@ function withStateDir(args: string[]): string[] {
   return process.dataDir ? [...args, "-StateDir", process.dataDir] : args;
 }
 
+/** Core flags that take no value (bare names, as argsToParams strips the dash). */
+const PARAM_SWITCHES = new Set(["json", "force"]);
+
+/**
+ * Turns a core CLI argument list (`["-Command", "routes", "-Action", "list", "-Json"]`) into
+ * the named-parameter object the serve host splats onto the core script. A flag takes the
+ * next token as its value unless it is a switch (`-Json`, `-Force`) or has no value at all;
+ * a repeated flag keeps the last value. Positional tokens map to `Command` / `Action`.
+ */
+export function argsToParams(args: string[]): Record<string, string | boolean> {
+  const params: Record<string, string | boolean> = {};
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg.startsWith("-")) {
+      positional.push(arg);
+      continue;
+    }
+    const name = arg.replace(/^-+/, "");
+    if (!name) continue;
+    const next = args[i + 1];
+    if (PARAM_SWITCHES.has(name.toLowerCase()) || next === undefined || next.startsWith("-")) {
+      params[name] = true;
+      continue;
+    }
+    params[name] = next;
+    i++;
+  }
+  for (const [index, key] of ["Command", "Action"].entries()) {
+    const value = positional[index];
+    if (value !== undefined && params[key] === undefined) params[key] = value;
+  }
+  return params;
+}
+
+// ---------------------------------------------------------------------------
+// Persistent PowerShell host: one long-lived powershell.exe answers every core
+// call over stdin/stdout JSON lines, so the CIM modules load only once and a
+// call costs tens of ms instead of a fresh ~1 s process start.
+// ---------------------------------------------------------------------------
+
+const CORE_TIMEOUT_MS = 60000;
+/** Unexpected host exits tolerated before we give up and stay on one-shot runs. */
+const CORE_HOST_MAX_FAILURES = 3;
+
+interface PendingCall {
+  resolve: (text: string) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface CoreHost {
+  child: ReturnType<typeof process.spawn>;
+  pending: Map<number, PendingCall>;
+  nextId: number;
+}
+
+let coreHost: CoreHost | null = null;
+let coreHostPromise: Promise<CoreHost | null> | null = null;
+let coreHostFailures = 0;
+
+/** Drops a host: every waiting call rejects and the next call spawns a fresh one. */
+function failCoreHost(host: CoreHost, error: Error): void {
+  for (const call of host.pending.values()) {
+    clearTimeout(call.timer);
+    call.reject(error);
+  }
+  host.pending.clear();
+  if (coreHost === host) {
+    coreHost = null;
+    coreHostPromise = null;
+  }
+  try {
+    host.child.kill();
+    host.child.dispose();
+  } catch {
+    // already gone
+  }
+}
+
+/**
+ * Encodes one serve request as a single line of ASCII-only JSON: the pipe carries UTF-8,
+ * but PowerShell decodes stdin with the console code page, so non-ASCII (Chinese rule
+ * names, for one) travels as `\uXXXX` escapes that ConvertFrom-Json turns back into text.
+ */
+export function encodeServeRequest(id: number, params: Record<string, string | boolean>): string {
+  return JSON.stringify({ id, params }).replace(
+    /[^\x00-\x7f]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+/** Parses one serve reply line; null for anything that is not a JSON response. */
+export function parseServeLine(line: string): { id?: number; text?: string; error?: string } | null {
+  const clean = line.replace(/^\uFEFF/, "").trim();
+  if (!clean) return null;
+  try {
+    return JSON.parse(clean) as { id?: number; text?: string; error?: string };
+  } catch {
+    return null; // PowerShell banners and other non-JSON chatter
+  }
+}
+
+async function startCoreHost(): Promise<CoreHost | null> {
+  if (coreHostFailures >= CORE_HOST_MAX_FAILURES) return null;
+  const script = await ensureCoreScript();
+  try {
+    const child = process.spawn(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Command", "serve"],
+      { lines: true, stdin: "pipe" },
+    );
+    const host: CoreHost = { child, pending: new Map(), nextId: 1 };
+    child.on("stdout", (line: string) => {
+      const reply = parseServeLine(line);
+      if (!reply || reply.id === undefined) return;
+      const call = host.pending.get(reply.id);
+      if (!call) return;
+      host.pending.delete(reply.id);
+      clearTimeout(call.timer);
+      // A `Fail` arrives as `error` holding the same {ok:false,error} JSON a one-shot run
+      // prints, so both paths go through parseCorePayload (and its ADMIN_REQUIRED mapping).
+      call.resolve(String(reply.text ?? reply.error ?? ""));
+    });
+    child.on("stderr", (_line: string) => {});
+    child.on("exit", () => {
+      coreHostFailures++;
+      failCoreHost(host, new Error("PowerShell 宿主进程已退出"));
+    });
+    coreHost = host;
+    return host;
+  } catch {
+    coreHostFailures = CORE_HOST_MAX_FAILURES;
+    return null;
+  }
+}
+
+/** Single-flight host acquisition: overlapping core calls share one host, never spawn two. */
+function acquireCoreHost(): Promise<CoreHost | null> {
+  if (!coreHostPromise) {
+    coreHostPromise = startCoreHost();
+    void coreHostPromise.catch(() => {});
+  }
+  return coreHostPromise;
+}
+
+/** Sends one request to the host; null means "fall back to a one-shot run". */
+async function runCoreViaHost(params: Record<string, string | boolean>): Promise<string | null> {
+  const host = await acquireCoreHost();
+  if (!host) return null;
+  const id = host.nextId++;
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("PowerShell 宿主响应超时")), CORE_TIMEOUT_MS);
+      host.pending.set(id, { resolve, reject, timer });
+      try {
+        host.child.write(`${encodeServeRequest(id, params)}\n`);
+      } catch (error) {
+        host.pending.delete(id);
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  } catch {
+    // Transport trouble only: a core failure comes back as text and already resolved.
+    if (coreHost === host) failCoreHost(host, new Error("PowerShell 宿主不可用"));
+    return null;
+  }
+}
+
 async function runCore(args: string[]): Promise<any> {
+  const viaHost = await runCoreViaHost(argsToParams(withStateDir(args)));
+  if (viaHost !== null) return parseCorePayload(viaHost, "PowerShell 宿主无响应");
   const script = await ensureCoreScript();
   const result = await runPowerShell(
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, ...withStateDir(args), "-Json"],
-    60000,
+    CORE_TIMEOUT_MS,
   );
   return parseJsonOutput(result.stdout, result.stderr, result.code);
 }
@@ -948,7 +1123,8 @@ function demoClearRules(): number {
 function demoRefreshRules(): DomainRefreshResult {
   const changed: DomainRefreshResult["changed"] = [];
   const errors: DomainRefreshResult["errors"] = [];
-  for (const rule of demoRules) {
+  for (let index = 0; index < demoRules.length; index++) {
+    const rule = demoRules[index];
     if (!rule.enabled || rule.matchType !== "domain") continue;
     const records = demoDns[rule.match] ?? [];
     const ips = [...new Set(records.map((r) => r.ip))].sort();
@@ -971,7 +1147,8 @@ function demoRefreshRules(): DomainRefreshResult {
       const family = dest.includes(":") ? "IPv6" : "IPv4";
       const nh = rule.nextHop || adapterGateway(ifIndex, family);
       try {
-        const entry = demoAddRoute({ family, destination: dest, nextHop: nh, interfaceIndex: ifIndex, metric: rule.metric, persistent: false }, false);
+        // Same effective metric as demoApplyRules: the rule metric plus the rule's index.
+        const entry = demoAddRoute({ family, destination: dest, nextHop: nh, interfaceIndex: ifIndex, metric: rule.metric + index, persistent: false }, false);
         keys.push(entry.id);
       } catch (error) {
         errors.push({ ruleId: rule.id, name: rule.name, error: error instanceof Error ? error.message : String(error) });
@@ -1549,6 +1726,40 @@ export async function diagnose(target?: string): Promise<DoctorReport> {
     return res.report as DoctorReport;
   }
   return demoDiagnose(target);
+}
+
+/** One core call for the whole refresh: adapters, routes, rules, lock state, audit and report. */
+export async function snapshot(): Promise<CoreSnapshot> {
+  if (isWindows) {
+    const res = await runCore(["-Command", "snapshot"]);
+    const snap = (res.snapshot ?? {}) as Partial<CoreSnapshot>;
+    return {
+      adapters: (snap.adapters ?? []) as Adapter[],
+      routes: (snap.routes ?? []) as RouteEntry[],
+      rules: (snap.rules ?? []) as BindRule[],
+      conflicts: (snap.conflicts ?? []) as RuleConflict[],
+      locked: (snap.locked ?? []) as LockedRoute[],
+      lockStatus: (snap.lockStatus ?? null) as LockStatus | null,
+      audit: (snap.audit ?? []) as AuditEntry[],
+      routeHistory: (snap.routeHistory ?? []) as RouteHistoryEntry[],
+      report: snap.report as DoctorReport,
+    };
+  }
+  return demoCoreSnapshot();
+}
+
+function demoCoreSnapshot(): CoreSnapshot {
+  return {
+    adapters: clone(demoAdapters),
+    routes: clone(demoRoutes),
+    rules: clone(demoRules),
+    conflicts: detectRuleConflicts(demoRules),
+    locked: demoLockedRoutes(),
+    lockStatus: clone(demoLockStatus),
+    audit: clone(demoAudit.slice(-50).reverse()),
+    routeHistory: clone(demoRouteHistory),
+    report: demoDiagnose(),
+  };
 }
 
 export async function saveSnapshot(): Promise<{ path: string; routes: number; rules: number }> {

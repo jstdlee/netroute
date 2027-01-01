@@ -168,6 +168,19 @@ export interface DoctorReport {
   resolved: ResolvedRoute | null;
 }
 
+/** Everything one `snapshot` core call returns: the whole dashboard state in one process. */
+export interface CoreSnapshot {
+  adapters: Adapter[];
+  routes: RouteEntry[];
+  rules: BindRule[];
+  conflicts: RuleConflict[];
+  locked: LockedRoute[];
+  lockStatus: LockStatus | null;
+  audit: AuditEntry[];
+  routeHistory: RouteHistoryEntry[];
+  report: DoctorReport;
+}
+
 export interface ApplyDiff {
   action: "add" | "skip" | "rolled-back";
   destination: string;

@@ -43,14 +43,14 @@ export function Button(props: {
 }) {
   const variant = () => props.variant ?? "primary";
   const size = () => props.size ?? "md";
-  const sizeClass = () => (size() === "sm" ? "h-8 gap-1.5 px-3" : "h-10 gap-2 px-4");
+  const sizeClass = () => (size() === "sm" ? "h-7 gap-1.5 px-2.5" : "h-9 gap-2 px-3.5");
   return (
     <BaseButton
       testID={props.testID}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       disabled={props.disabled || props.loading}
       onPress={() => props.onPress?.()}
-      class={`flex-row items-center justify-center rounded-(--radius-control) transition motion-safe:active:scale-95 active:opacity-90 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40 ${sizeClass()} ${VARIANT_CLASS[variant()]} ${props.class ?? ""}`}
+      class={`flex-row items-center justify-center rounded-(--radius-control) transition-all duration-150 motion-safe:active:scale-95 active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40 ${sizeClass()} ${VARIANT_CLASS[variant()]} ${props.class ?? ""}`}
     >
       <If when={!!props.icon && !props.loading}>
         <Icon name={props.icon!} size={size() === "sm" ? "sm" : "md"} tint={VARIANT_TINT[variant()]} />

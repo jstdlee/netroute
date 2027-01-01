@@ -120,8 +120,14 @@ function Write-State($state) {
 }
 
 function Fail([string]$message) {
+  $payload = @{ ok = $false; error = $message } | ConvertTo-Json -Compress
+  if ($global:__nrServe) {
+    # A persistent serve host must never exit (it would kill the host process):
+    # hand the same {ok:false,error} JSON payload back as an exception instead.
+    $global:__nrServeFail = $payload
+    throw ("NR_FAIL:" + $payload)
+  }
   if ($Json) {
-    $payload = @{ ok = $false; error = $message } | ConvertTo-Json -Compress
     Write-ResultFile $payload
     $payload
   } else {
@@ -1174,7 +1180,9 @@ function Invoke-RuleApplyTransaction($state) {
 
 function Invoke-RuleRefresh($state) {
   $changed = @(); $errors = @()
-  foreach ($rule in @($state.rules)) {
+  $rules = @($state.rules)
+  for ($ruleIndex = 0; $ruleIndex -lt $rules.Count; $ruleIndex++) {
+    $rule = $rules[$ruleIndex]
     if (-not $rule -or -not [bool]$rule.enabled -or $rule.matchType -ne "domain") { continue }
     Add-Step "Resolve-DnsName -Name $($rule.match) -Type A"
     $records = @(Resolve-DomainRecords ([string]$rule.match))
@@ -1199,7 +1207,9 @@ function Invoke-RuleRefresh($state) {
         if ($gw) { $nh = $gw }
       }
       try {
-        $route = Add-RouteInternal $dest $resolvedIf $nh ([int]$rule.metric) $false $state
+        # Match Invoke-RuleApplyTransaction: the effective metric is the rule metric plus
+        # the rule's index in $state.rules, so a refreshed route keeps its priority offset.
+        $route = Add-RouteInternal $dest $resolvedIf $nh ([int]$rule.metric + $ruleIndex) $false $state
         $newApplied += $route.id
       } catch {
         $errors += [pscustomobject]@{ ruleId = $rule.id; name = $rule.name; error = $_.Exception.Message }
@@ -1485,6 +1495,19 @@ function Cmd-Rules {
 }
 
 function Invoke-LockReconcile($state) {
+  # The watcher can run with zero locked routes (domain-rule refresh only): make that a
+  # harmless no-op instead of stamping a bogus "全部锁定路由正常" lockStatus over $null.
+  $lockedCount = @($state.lockedRoutes).Count
+  if ($lockedCount -eq 0) {
+    return [pscustomobject]@{
+      ok          = $true
+      relocked    = @()
+      errors      = @()
+      lockedCount = 0
+      at          = $(if ($state.lockStatus) { [string]$state.lockStatus.at } else { (Get-Date).ToString("o") })
+      message     = "没有锁定的路由"
+    }
+  }
   $relocked = @()
   $errors = @()
   $ok = $true
@@ -1536,7 +1559,6 @@ function Invoke-LockReconcile($state) {
       $errors += [pscustomobject]@{ key = [string]$lock.key; destination = $dest; interfaceIndex = $ifIndex; nextHop = $nh; message = $message }
     }
   }
-  $lockedCount = @($state.lockedRoutes).Count
   $statusMessage = "全部锁定路由正常"
   if (-not $ok) { $statusMessage = "锁定失败：$($errors.Count) 条路由未能恢复" }
   elseif (@($relocked).Count -gt 0) { $statusMessage = "已重新锁定 $(@($relocked).Count) 条路由" }
@@ -1643,7 +1665,9 @@ function Cmd-Lock {
     }
     "watch" {
       Require-Admin
-      if (@($state.lockedRoutes).Count -eq 0) { Fail "No locked routes to watch." }
+      # The watcher also refreshes enabled domain rules, so it may start with zero locked routes.
+      $hasDomainRules = @($state.rules | Where-Object { $_ -and $_.enabled -and $_.matchType -eq "domain" }).Count -gt 0
+      if (@($state.lockedRoutes).Count -eq 0 -and -not $hasDomainRules) { Fail "No locked routes or enabled domain rules to watch." }
       $intervalSec = 5
       if ($Interval -gt 0) { $intervalSec = $Interval }
       $mutex = New-Object System.Threading.Mutex($false, "Local\NetRouteLockWatcher")
@@ -1658,7 +1682,9 @@ function Cmd-Lock {
         [Console]::Out.Flush()
         while ($true) {
           $state = Read-State
-          if (@($state.lockedRoutes).Count -eq 0) {
+          $hasDomain = @($state.rules | Where-Object { $_ -and $_.enabled -and $_.matchType -eq "domain" }).Count -gt 0
+          # Keep watching while locked routes OR enabled domain rules exist.
+          if (@($state.lockedRoutes).Count -eq 0 -and -not $hasDomain) {
             [Console]::Out.WriteLine((@{ type = "stopped"; reason = "no-locked-routes"; at = (Get-Date).ToString("o") } | ConvertTo-Json -Compress))
             [Console]::Out.Flush()
             break
@@ -1670,7 +1696,6 @@ function Cmd-Lock {
           $tick++
           $refresh = $null
           if ($tick % 15 -eq 0) {
-            $hasDomain = @($state.rules | Where-Object { $_ -and $_.enabled -and $_.matchType -eq "domain" }).Count -gt 0
             if ($hasDomain) {
               $refresh = Invoke-RuleRefresh $state
               foreach ($c in @($refresh.changed)) {
@@ -1689,7 +1714,7 @@ function Cmd-Lock {
           if ($refresh) { $changedRules = @($refresh.changed) }
           if ($lockChanged -or $changedRules.Count -gt 0) {
             $fresh = Read-State
-            if (@($fresh.lockedRoutes).Count -gt 0) {
+            if (@($state.lockedRoutes).Count -gt 0 -and @($fresh.lockedRoutes).Count -gt 0) {
               $touched = @{}
               foreach ($l in @($state.lockedRoutes)) { if ($l) { $touched[[string]$l.key] = $l } }
               foreach ($f in @($fresh.lockedRoutes)) {
@@ -1704,19 +1729,20 @@ function Cmd-Lock {
                 $f.lastCheckedAt = $src.lastCheckedAt
               }
               $fresh.lockStatus = $state.lockStatus
-              foreach ($c in $changedRules) {
-                $srcRule = @($state.rules) | Where-Object { $_ -and [string]$_.id -eq [string]$c.ruleId } | Select-Object -First 1
-                if (-not $srcRule) { continue }
-                foreach ($target in @($fresh.rules)) {
-                  if (-not $target -or [string]$target.id -ne [string]$c.ruleId) { continue }
-                  $target.applied = @($srcRule.applied)
-                  $target.resolvedIps = @($srcRule.resolvedIps)
-                  $target.lastTtl = $srcRule.lastTtl
-                  $target.lastResolvedAt = $srcRule.lastResolvedAt
-                }
-              }
-              Write-State $fresh
             }
+            # Refreshed domain rules are merged (and persisted) even with zero locked routes.
+            foreach ($c in $changedRules) {
+              $srcRule = @($state.rules) | Where-Object { $_ -and [string]$_.id -eq [string]$c.ruleId } | Select-Object -First 1
+              if (-not $srcRule) { continue }
+              foreach ($target in @($fresh.rules)) {
+                if (-not $target -or [string]$target.id -ne [string]$c.ruleId) { continue }
+                $target.applied = @($srcRule.applied)
+                $target.resolvedIps = @($srcRule.resolvedIps)
+                $target.lastTtl = $srcRule.lastTtl
+                $target.lastResolvedAt = $srcRule.lastResolvedAt
+              }
+            }
+            if (@($fresh.lockedRoutes).Count -gt 0 -or $changedRules.Count -gt 0) { Write-State $fresh }
           }
           foreach ($r in @($res.relocked)) {
             [Console]::Out.WriteLine((@{ type = "relocked"; destination = $r.destination; interfaceIndex = $r.interfaceIndex; nextHop = $r.nextHop; metric = $r.metric; reason = $r.reason; message = "已重新锁定 $($r.destination)"; at = (Get-Date).ToString("o") } | ConvertTo-Json -Compress))
@@ -1754,8 +1780,7 @@ function Cmd-Lock {
   }
 }
 
-function Cmd-Diagnose {
-  $state = Read-State
+function Get-DoctorReport($state, [string]$target) {
   $adapters = @(Get-AdapterList)
   $routes = @(Get-RouteList $state)
   $rules = @($state.rules)
@@ -1781,14 +1806,14 @@ function Cmd-Diagnose {
   }
   $checks += [pscustomobject]@{ name = "路由锁定"; ok = $lockOk; detail = $lockDetail }
   $resolved = $null
-  if (-not [string]::IsNullOrWhiteSpace($Target)) {
+  if (-not [string]::IsNullOrWhiteSpace($target)) {
     $addr = $null
-    if (-not [System.Net.IPAddress]::TryParse($Target, [ref]$addr)) { Fail "Invalid target IP: $Target" }
+    if (-not [System.Net.IPAddress]::TryParse($target, [ref]$addr)) { Fail "Invalid target IP: $target" }
     try {
-      $found = @(Find-NetRoute -IPAddress $Target -ErrorAction Stop) | Select-Object -First 1
+      $found = @(Find-NetRoute -IPAddress $target -ErrorAction Stop) | Select-Object -First 1
       if ($found) {
         $resolved = [pscustomobject]@{
-          target           = $Target
+          target           = $target
           interfaceIndex   = [int]$found.InterfaceIndex
           interfaceAlias   = (Get-AdapterAlias ([int]$found.InterfaceIndex))
           nextHop          = [string]$found.NextHop
@@ -1798,10 +1823,10 @@ function Cmd-Diagnose {
         }
       }
     } catch {
-      $resolved = [pscustomobject]@{ target = $Target; error = $_.Exception.Message }
+      $resolved = [pscustomobject]@{ target = $target; error = $_.Exception.Message }
     }
   }
-  $report = [pscustomobject]@{
+  return [pscustomobject]@{
     generatedAt = (Get-Date).ToString("o")
     admin       = (Test-Admin)
     adapterCount = $adapters.Count
@@ -1815,7 +1840,75 @@ function Cmd-Diagnose {
     checks      = $checks
     resolved    = $resolved
   }
-  Emit @{ ok = $true; report = $report }
+}
+
+function Cmd-Diagnose {
+  $state = Read-State
+  Emit @{ ok = $true; report = (Get-DoctorReport $state $Target) }
+}
+
+function Cmd-Snapshot {
+  # One process gathers everything the GUI's refresh needs (it previously paid 7).
+  $state = Read-State
+  Emit @{ ok = $true; snapshot = @{
+    adapters    = (Get-AdapterList)
+    routes      = (Get-RouteList $state)
+    rules       = @($state.rules)
+    conflicts   = (Get-RuleConflicts $state)
+    locked      = @($state.lockedRoutes)
+    lockStatus  = $state.lockStatus
+    audit       = @(Read-Audit 50)
+    routeHistory = @($state.routeHistory)
+    report      = (Get-DoctorReport $state $null)
+  } }
+}
+
+# ---------- persistent host ----------
+# `-Command serve` keeps one PowerShell alive for the GUI: each stdin line is a JSON request
+# `{"id":<number>,"params":{...}}`, each stdout line a JSON reply `{"id":<number>,"text"|"error"}`.
+# The CIM modules are imported once, so one call costs tens of ms instead of a ~1 s process start.
+function Write-ServeLine($payload) {
+  [Console]::Out.WriteLine(($payload | ConvertTo-Json -Compress -Depth 4))
+  [Console]::Out.Flush()
+}
+
+function Cmd-Serve {
+  $text = Get-Content -LiteralPath $PSCommandPath -Raw -Encoding UTF8
+  $text = $text.TrimStart([char]0xFEFF)
+  $core = [scriptblock]::Create($text)
+  $global:__nrServe = $true
+  $global:__nrServeFail = $null
+  while ($true) {
+    $line = [Console]::In.ReadLine()
+    if ($null -eq $line) { break }
+    if ([string]::IsNullOrWhiteSpace($line)) { continue }
+    $requestId = $null
+    try {
+      $request = $line | ConvertFrom-Json
+      $requestId = $request.id
+      $params = @{}
+      if ($request.params) {
+        foreach ($prop in $request.params.PSObject.Properties) { $params[$prop.Name] = $prop.Value }
+      }
+      $params["Json"] = $true
+      $global:__nrServeFail = $null
+      $output = @(& $core @params)
+      if ($global:__nrServeFail) {
+        # Fail threw instead of printing: forward its {ok:false,error} payload as the error.
+        Write-ServeLine @{ id = $requestId; error = [string]$global:__nrServeFail }
+        continue
+      }
+      # Emit writes exactly one JSON string; keep the last non-empty item in case
+      # anything else leaked into the output stream.
+      $emitted = ""
+      foreach ($item in $output) { if ($null -ne $item -and ([string]$item).Trim() -ne "") { $emitted = [string]$item } }
+      Write-ServeLine @{ id = $requestId; text = $emitted }
+    } catch {
+      $message = $_.Exception.Message
+      if ($message.StartsWith("NR_FAIL:")) { $message = $message.Substring(8) }
+      Write-ServeLine @{ id = $requestId; error = $message }
+    }
+  }
 }
 
 function Cmd-Nettest {
@@ -1997,7 +2090,7 @@ function Cmd-Smoke {
 
 # ---------- dispatch ----------
 if ([string]::IsNullOrWhiteSpace($Command)) {
-  Fail "Command is required: adapters | routes | rules | lock | nettest | audit | diagnose | selftest | smoke"
+  Fail "Command is required: adapters | routes | rules | lock | nettest | audit | diagnose | snapshot | selftest | smoke | serve"
 }
 
 switch ($Command.ToLowerInvariant()) {
@@ -2008,7 +2101,9 @@ switch ($Command.ToLowerInvariant()) {
   "nettest"  { Cmd-Nettest }
   "audit"    { Cmd-Audit }
   "diagnose" { Cmd-Diagnose }
+  "snapshot" { Cmd-Snapshot }
+  "serve"    { Cmd-Serve }
   "selftest" { Cmd-Selftest }
   "smoke"    { Cmd-Smoke }
-  default    { Fail "Unknown command '$Command'. Use adapters | routes | rules | lock | nettest | audit | diagnose | selftest | smoke." }
+  default    { Fail "Unknown command '$Command'. Use adapters | routes | rules | lock | nettest | audit | diagnose | snapshot | selftest | smoke | serve." }
 }

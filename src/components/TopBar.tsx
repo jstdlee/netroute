@@ -22,10 +22,10 @@ export function PageHeader(props: {
 }) {
   const busy = () => busyLabel();
   return (
-    <View class="flex-row items-end justify-between gap-4 pb-4">
+    <View class="flex-row items-center justify-between gap-3 pb-2">
       <View class="flex-1 gap-1">
-        <Text class="text-2xl font-semibold tracking-tight text-foreground">{props.title}</Text>
-        <Text class="text-sm text-muted-foreground">{props.subtitle}</Text>
+        <Text class="text-lg font-semibold tracking-tight text-foreground">{props.title}</Text>
+        <Text class="text-xs text-muted-foreground">{props.subtitle}</Text>
       </View>
       <View class="flex-row items-center gap-2">
         <If when={!!props.secondaryLabel}>
